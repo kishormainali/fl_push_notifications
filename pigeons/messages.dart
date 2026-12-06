@@ -84,6 +84,7 @@ class BackgroundConfigMsg {
     required this.autoIncrementOnPush,
     required this.autoClearOnForeground,
     required this.imageFirst,
+    this.cancelKey,
     this.hookHandle,
   });
 
@@ -96,10 +97,30 @@ class BackgroundConfigMsg {
   bool autoIncrementOnPush;
   bool autoClearOnForeground;
 
+  /// Data key whose value is the message id of a notification to remove (a
+  /// data-only "retract" push); null disables retracting.
+  String? cancelKey;
+
   /// When true the notification waits for its image; when false the text is
   /// posted at once and the same notification is updated with the image.
   bool imageFirst;
   int? hookHandle;
+}
+
+/// A diagnostics event kept in a bounded native log, so events from the
+/// background isolate or from native code reach the main isolate later.
+class PushEventMsg {
+  PushEventMsg({
+    required this.type,
+    this.messageId,
+    this.detail,
+    required this.atMillis,
+  });
+
+  String type;
+  String? messageId;
+  String? detail;
+  int atMillis;
 }
 
 @HostApi()
@@ -120,6 +141,37 @@ abstract class PushHostApi {
   /// Tap payloads of plugin-posted notifications that were dismissed while no
   /// Flutter engine was listening (oldest first, at most 50). Returned once.
   List<String> takePendingDismissals();
+
+  /// Removes the notification with native id [id] (see `stableLocalId`).
+  void cancelNotification(int id);
+
+  /// Removes the plugin-posted notifications of group [groupKey] and the
+  /// group summary.
+  void cancelGroup(String groupKey);
+
+  /// Removes every notification of this app that is still showing.
+  void cancelAll();
+
+  /// Tap payloads of the plugin-posted notifications that are showing now.
+  List<String> getActivePayloads();
+
+  /// Whether the system lets this app post notifications (Android; iOS
+  /// reports true, the status is read from firebase_messaging).
+  bool areNotificationsEnabled();
+
+  /// Whether the user turned the Android channel [id] off (importance none).
+  bool isChannelBlocked(String id);
+
+  /// Opens the system notification settings, of channel [channelId] when given
+  /// and supported (Android 8+).
+  @async
+  void openNotificationSettings(String? channelId);
+
+  /// Appends diagnostics events (200 kept, oldest dropped).
+  void recordEvents(List<PushEventMsg> events);
+
+  /// Returns the logged events, oldest first, and empties the log.
+  List<PushEventMsg> takeEvents();
 
   /// Records [id] as handled. Returns false when it was already recorded
   /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.

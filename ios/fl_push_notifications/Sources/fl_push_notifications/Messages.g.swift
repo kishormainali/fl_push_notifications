@@ -402,6 +402,9 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
   var imageHttpsOnly: Bool
   var autoIncrementOnPush: Bool
   var autoClearOnForeground: Bool
+  /// Data key whose value is the message id of a notification to remove (a
+  /// data-only "retract" push); null disables retracting.
+  var cancelKey: String? = nil
   /// When true the notification waits for its image; when false the text is
   /// posted at once and the same notification is updated with the image.
   var imageFirst: Bool
@@ -418,8 +421,9 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     let imageHttpsOnly = pigeonVar_list[5] as! Bool
     let autoIncrementOnPush = pigeonVar_list[6] as! Bool
     let autoClearOnForeground = pigeonVar_list[7] as! Bool
-    let imageFirst = pigeonVar_list[8] as! Bool
-    let hookHandle: Int64? = nilOrValue(pigeonVar_list[9])
+    let cancelKey: String? = nilOrValue(pigeonVar_list[8])
+    let imageFirst = pigeonVar_list[9] as! Bool
+    let hookHandle: Int64? = nilOrValue(pigeonVar_list[10])
 
     return BackgroundConfigMsg(
       defaultChannelId: defaultChannelId,
@@ -430,6 +434,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
       imageHttpsOnly: imageHttpsOnly,
       autoIncrementOnPush: autoIncrementOnPush,
       autoClearOnForeground: autoClearOnForeground,
+      cancelKey: cancelKey,
       imageFirst: imageFirst,
       hookHandle: hookHandle
     )
@@ -444,6 +449,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
       imageHttpsOnly,
       autoIncrementOnPush,
       autoClearOnForeground,
+      cancelKey,
       imageFirst,
       hookHandle,
     ]
@@ -452,7 +458,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return MessagesPigeonInternal.deepEquals(lhs.defaultChannelId, rhs.defaultChannelId) && MessagesPigeonInternal.deepEquals(lhs.channelKey, rhs.channelKey) && MessagesPigeonInternal.deepEquals(lhs.imageKey, rhs.imageKey) && MessagesPigeonInternal.deepEquals(lhs.titleKey, rhs.titleKey) && MessagesPigeonInternal.deepEquals(lhs.bodyKey, rhs.bodyKey) && MessagesPigeonInternal.deepEquals(lhs.imageHttpsOnly, rhs.imageHttpsOnly) && MessagesPigeonInternal.deepEquals(lhs.autoIncrementOnPush, rhs.autoIncrementOnPush) && MessagesPigeonInternal.deepEquals(lhs.autoClearOnForeground, rhs.autoClearOnForeground) && MessagesPigeonInternal.deepEquals(lhs.imageFirst, rhs.imageFirst) && MessagesPigeonInternal.deepEquals(lhs.hookHandle, rhs.hookHandle)
+    return MessagesPigeonInternal.deepEquals(lhs.defaultChannelId, rhs.defaultChannelId) && MessagesPigeonInternal.deepEquals(lhs.channelKey, rhs.channelKey) && MessagesPigeonInternal.deepEquals(lhs.imageKey, rhs.imageKey) && MessagesPigeonInternal.deepEquals(lhs.titleKey, rhs.titleKey) && MessagesPigeonInternal.deepEquals(lhs.bodyKey, rhs.bodyKey) && MessagesPigeonInternal.deepEquals(lhs.imageHttpsOnly, rhs.imageHttpsOnly) && MessagesPigeonInternal.deepEquals(lhs.autoIncrementOnPush, rhs.autoIncrementOnPush) && MessagesPigeonInternal.deepEquals(lhs.autoClearOnForeground, rhs.autoClearOnForeground) && MessagesPigeonInternal.deepEquals(lhs.cancelKey, rhs.cancelKey) && MessagesPigeonInternal.deepEquals(lhs.imageFirst, rhs.imageFirst) && MessagesPigeonInternal.deepEquals(lhs.hookHandle, rhs.hookHandle)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -465,12 +471,66 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     MessagesPigeonInternal.deepHash(value: imageHttpsOnly, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: autoIncrementOnPush, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: autoClearOnForeground, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: cancelKey, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: imageFirst, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: hookHandle, hasher: &hasher)
   }
 
   public var description: String {
-    return "BackgroundConfigMsg(defaultChannelId: \(String(describing: defaultChannelId)), channelKey: \(String(describing: channelKey)), imageKey: \(String(describing: imageKey)), titleKey: \(String(describing: titleKey)), bodyKey: \(String(describing: bodyKey)), imageHttpsOnly: \(String(describing: imageHttpsOnly)), autoIncrementOnPush: \(String(describing: autoIncrementOnPush)), autoClearOnForeground: \(String(describing: autoClearOnForeground)), imageFirst: \(String(describing: imageFirst)), hookHandle: \(String(describing: hookHandle)))"
+    return "BackgroundConfigMsg(defaultChannelId: \(String(describing: defaultChannelId)), channelKey: \(String(describing: channelKey)), imageKey: \(String(describing: imageKey)), titleKey: \(String(describing: titleKey)), bodyKey: \(String(describing: bodyKey)), imageHttpsOnly: \(String(describing: imageHttpsOnly)), autoIncrementOnPush: \(String(describing: autoIncrementOnPush)), autoClearOnForeground: \(String(describing: autoClearOnForeground)), cancelKey: \(String(describing: cancelKey)), imageFirst: \(String(describing: imageFirst)), hookHandle: \(String(describing: hookHandle)))"
+  }
+}
+
+/// A diagnostics event kept in a bounded native log, so events from the
+/// background isolate or from native code reach the main isolate later.
+///
+/// Generated class from Pigeon that represents data sent in messages.
+struct PushEventMsg: Hashable, CustomStringConvertible {
+  var type: String
+  var messageId: String? = nil
+  var detail: String? = nil
+  var atMillis: Int64
+
+
+  // swift-format-ignore: AlwaysUseLowerCamelCase
+  static func fromList(_ pigeonVar_list: [Any?]) -> PushEventMsg? {
+    let type = pigeonVar_list[0] as! String
+    let messageId: String? = nilOrValue(pigeonVar_list[1])
+    let detail: String? = nilOrValue(pigeonVar_list[2])
+    let atMillis = pigeonVar_list[3] as! Int64
+
+    return PushEventMsg(
+      type: type,
+      messageId: messageId,
+      detail: detail,
+      atMillis: atMillis
+    )
+  }
+  func toList() -> [Any?] {
+    return [
+      type,
+      messageId,
+      detail,
+      atMillis,
+    ]
+  }
+  static func == (lhs: PushEventMsg, rhs: PushEventMsg) -> Bool {
+    if Swift.type(of: lhs) != Swift.type(of: rhs) {
+      return false
+    }
+    return MessagesPigeonInternal.deepEquals(lhs.type, rhs.type) && MessagesPigeonInternal.deepEquals(lhs.messageId, rhs.messageId) && MessagesPigeonInternal.deepEquals(lhs.detail, rhs.detail) && MessagesPigeonInternal.deepEquals(lhs.atMillis, rhs.atMillis)
+  }
+
+  func hash(into hasher: inout Hasher) {
+    hasher.combine("PushEventMsg")
+    MessagesPigeonInternal.deepHash(value: type, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: messageId, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: detail, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: atMillis, hasher: &hasher)
+  }
+
+  public var description: String {
+    return "PushEventMsg(type: \(String(describing: type)), messageId: \(String(describing: messageId)), detail: \(String(describing: detail)), atMillis: \(String(describing: atMillis)))"
   }
 }
 
@@ -491,6 +551,8 @@ private class MessagesPigeonCodecReader: FlutterStandardReader {
       return ChannelConfig.fromList(self.readValue() as! [Any?])
     case 133:
       return BackgroundConfigMsg.fromList(self.readValue() as! [Any?])
+    case 134:
+      return PushEventMsg.fromList(self.readValue() as! [Any?])
     default:
       return super.readValue(ofType: type)
     }
@@ -513,6 +575,9 @@ private class MessagesPigeonCodecWriter: FlutterStandardWriter {
       super.writeValue(value.toList())
     } else if let value = value as? BackgroundConfigMsg {
       super.writeByte(133)
+      super.writeValue(value.toList())
+    } else if let value = value as? PushEventMsg {
+      super.writeByte(134)
       super.writeValue(value.toList())
     } else {
       super.writeValue(value)
@@ -552,6 +617,27 @@ protocol PushHostApi {
   /// Tap payloads of plugin-posted notifications that were dismissed while no
   /// Flutter engine was listening (oldest first, at most 50). Returned once.
   func takePendingDismissals() throws -> [String]
+  /// Removes the notification with native id [id] (see `stableLocalId`).
+  func cancelNotification(id: Int64) throws
+  /// Removes the plugin-posted notifications of group [groupKey] and the
+  /// group summary.
+  func cancelGroup(groupKey: String) throws
+  /// Removes every notification of this app that is still showing.
+  func cancelAll() throws
+  /// Tap payloads of the plugin-posted notifications that are showing now.
+  func getActivePayloads() throws -> [String]
+  /// Whether the system lets this app post notifications (Android; iOS
+  /// reports true, the status is read from firebase_messaging).
+  func areNotificationsEnabled() throws -> Bool
+  /// Whether the user turned the Android channel [id] off (importance none).
+  func isChannelBlocked(id: String) throws -> Bool
+  /// Opens the system notification settings, of channel [channelId] when given
+  /// and supported (Android 8+).
+  func openNotificationSettings(channelId: String?) async throws
+  /// Appends diagnostics events (200 kept, oldest dropped).
+  func recordEvents(events: [PushEventMsg]) throws
+  /// Returns the logged events, oldest first, and empties the log.
+  func takeEvents() throws -> [PushEventMsg]
   /// Records [id] as handled. Returns false when it was already recorded
   /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
   /// Shared by every engine and survives process restarts.
@@ -752,6 +838,147 @@ class PushHostApiSetup {
       }
     } else {
       takePendingDismissalsChannel.setMessageHandler(nil)
+    }
+    /// Removes the notification with native id [id] (see `stableLocalId`).
+    let cancelNotificationChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelNotification\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      cancelNotificationChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let idArg = args[0] as! Int64
+        do {
+          try api.cancelNotification(id: idArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      cancelNotificationChannel.setMessageHandler(nil)
+    }
+    /// Removes the plugin-posted notifications of group [groupKey] and the
+    /// group summary.
+    let cancelGroupChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelGroup\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      cancelGroupChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let groupKeyArg = args[0] as! String
+        do {
+          try api.cancelGroup(groupKey: groupKeyArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      cancelGroupChannel.setMessageHandler(nil)
+    }
+    /// Removes every notification of this app that is still showing.
+    let cancelAllChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelAll\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      cancelAllChannel.setMessageHandler { _, reply in
+        do {
+          try api.cancelAll()
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      cancelAllChannel.setMessageHandler(nil)
+    }
+    /// Tap payloads of the plugin-posted notifications that are showing now.
+    let getActivePayloadsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.getActivePayloads\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      getActivePayloadsChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.getActivePayloads()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      getActivePayloadsChannel.setMessageHandler(nil)
+    }
+    /// Whether the system lets this app post notifications (Android; iOS
+    /// reports true, the status is read from firebase_messaging).
+    let areNotificationsEnabledChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.areNotificationsEnabled\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      areNotificationsEnabledChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.areNotificationsEnabled()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      areNotificationsEnabledChannel.setMessageHandler(nil)
+    }
+    /// Whether the user turned the Android channel [id] off (importance none).
+    let isChannelBlockedChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.isChannelBlocked\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      isChannelBlockedChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let idArg = args[0] as! String
+        do {
+          let result = try api.isChannelBlocked(id: idArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      isChannelBlockedChannel.setMessageHandler(nil)
+    }
+    /// Opens the system notification settings, of channel [channelId] when given
+    /// and supported (Android 8+).
+    let openNotificationSettingsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.openNotificationSettings\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      openNotificationSettingsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let channelIdArg: String? = nilOrValue(args[0])
+        Task { @MainActor in
+          do {
+            try await api.openNotificationSettings(channelId: channelIdArg)
+            reply(wrapResult(nil))
+          } catch {
+            reply(wrapError(error))
+          }
+        }
+      }
+    } else {
+      openNotificationSettingsChannel.setMessageHandler(nil)
+    }
+    /// Appends diagnostics events (200 kept, oldest dropped).
+    let recordEventsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.recordEvents\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      recordEventsChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let eventsArg = args[0] as! [PushEventMsg]
+        do {
+          try api.recordEvents(events: eventsArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      recordEventsChannel.setMessageHandler(nil)
+    }
+    /// Returns the logged events, oldest first, and empties the log.
+    let takeEventsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.takeEvents\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      takeEventsChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.takeEvents()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      takeEventsChannel.setMessageHandler(nil)
     }
     /// Records [id] as handled. Returns false when it was already recorded
     /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.

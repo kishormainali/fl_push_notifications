@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 
 enum class NotificationStyleKind { BIG_PICTURE, BIG_TEXT, PLAIN }
@@ -205,6 +206,8 @@ object NotificationBuilder {
             .setAutoCancel(true)
             .setOnlyAlertOnce(plan.alertOnce)
         plan.color?.let { b.setColor(it) }
+        // Read back by getActive(): the PendingIntent's extras cannot be.
+        b.addExtras(Bundle().apply { putString(PAYLOAD_EXTRA, plan.payload) })
         plan.number?.let { b.setNumber(it) }
         when (plan.style) {
             NotificationStyleKind.BIG_PICTURE -> {

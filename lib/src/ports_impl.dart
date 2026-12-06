@@ -41,6 +41,9 @@ class FirebaseMessagingPort implements MessagingPort {
   @override
   Future<NotificationSettings> requestPermission() => _fm.requestPermission();
   @override
+  Future<NotificationSettings> getNotificationSettings() =>
+      _fm.getNotificationSettings();
+  @override
   Future<void> setForegroundPresentation({
     required bool alert,
     required bool badge,

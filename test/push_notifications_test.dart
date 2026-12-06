@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_push_notifications/src/config.dart';
+import 'package:fl_push_notifications/src/events.dart';
 import 'package:fl_push_notifications/src/messages.g.dart';
 import 'package:fl_push_notifications/src/push_message.dart';
 import 'package:fl_push_notifications/src/push_notifications.dart';
@@ -435,6 +436,189 @@ void main() {
       final p = build();
       await p.init(decisionMaker: taps.add);
       await pump();
+    });
+  });
+
+  group('cancel, inspect and permission', () {
+    test('cancel maps the message id to the native notification id', () async {
+      final p = await started();
+      await p.cancel('order-7');
+      await p.cancelGroup('chat');
+      await p.cancelAll();
+      expect(host.cancelledIds, [stableLocalId('order-7')]);
+      expect(host.cancelledGroups, ['chat']);
+      expect(host.cancelAllCalls, 1);
+    });
+
+    test('getActive turns the showing payloads into messages', () async {
+      final p = await started();
+      host.activePayloads.addAll(['{"id":"a","title":"T"}', '{"id":"b"}']);
+      final active = await p.getActive();
+      expect(active.map((m) => m.id), ['a', 'b']);
+      expect(active.first.title, 'T');
+      expect(active.first.source, MessageSource.local);
+    });
+
+    test('getPermissionStatus on Android follows the system switch', () async {
+      final p = await started();
+      expect(await p.getPermissionStatus(), PushPermissionStatus.granted);
+      host.notificationsEnabled = false;
+      expect(await p.getPermissionStatus(), PushPermissionStatus.denied);
+    });
+
+    test('getPermissionStatus on iOS maps the authorization status', () async {
+      final p = await started(isIOS: true);
+      for (final (status, expected) in [
+        (AuthorizationStatus.authorized, PushPermissionStatus.granted),
+        (AuthorizationStatus.provisional, PushPermissionStatus.provisional),
+        (AuthorizationStatus.denied, PushPermissionStatus.denied),
+        (AuthorizationStatus.notDetermined, PushPermissionStatus.notDetermined),
+      ]) {
+        msg.authorization = status;
+        expect(await p.getPermissionStatus(), expected);
+      }
+    });
+
+    test('settings and blocked channel calls reach the host', () async {
+      final p = await started();
+      host.blockedChannels.add('promo');
+      await p.openNotificationSettings(channelId: 'promo');
+      await p.openNotificationSettings();
+      expect(host.openedSettings, ['promo', null]);
+      expect(await p.isChannelBlocked('promo'), isTrue);
+      expect(await p.isChannelBlocked('default'), isFalse);
+    });
+  });
+
+  group('retract in the foreground', () {
+    Future<PushNotifications> startedWithCancelKey() async {
+      final p = build();
+      await p.init(decisionMaker: taps.add, cancelKey: 'cancel_id');
+      p.markReady();
+      await pump();
+      return p;
+    }
+
+    test('init saves the cancel key for the background isolate', () async {
+      await startedWithCancelKey();
+      expect(host.savedConfigs.single.cancelKey, 'cancel_id');
+    });
+
+    test('a data-only retract cancels and is not shown or emitted', () async {
+      final p = await startedWithCancelKey();
+      final emitted = <PushMessage>[];
+      p.onForegroundMessage.listen(emitted.add);
+      msg.onMessageCtl.add(
+        RemoteMessage(messageId: 'rt1', data: {'cancel_id': 'order-7'}),
+      );
+      await pump();
+      expect(host.cancelledIds, [stableLocalId('order-7')]);
+      expect(host.shownNotifications, isEmpty);
+      expect(emitted, isEmpty);
+    });
+
+    test('without a cancel key the same message is an ordinary one', () async {
+      await started();
+      msg.onMessageCtl.add(
+        RemoteMessage(
+          messageId: 'rt2',
+          data: {'cancel_id': 'order-7', 'title': 'T'},
+        ),
+      );
+      await pump();
+      expect(host.cancelledIds, isEmpty);
+      expect(host.shownNotifications, hasLength(1));
+    });
+  });
+
+  group('diagnostics events', () {
+    test(
+      'a displayed foreground message emits received and displayed',
+      () async {
+        final p = await started();
+        final events = <PushEvent>[];
+        p.onEvent.listen(events.add);
+        msg.onMessageCtl.add(rm('ev1'));
+        await pump();
+        expect(events.map((e) => e.type), [
+          PushEventType.received,
+          PushEventType.displayed,
+        ]);
+        expect(events.every((e) => e.messageId == 'ev1'), isTrue);
+      },
+    );
+
+    test('a duplicate emits duplicate', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      msg.onMessageCtl.add(rm('ev2'));
+      msg.onMessageCtl.add(rm('ev2'));
+      await pump();
+      expect(events.map((e) => e.type), contains(PushEventType.duplicate));
+    });
+
+    test('a failed display emits displayFailed', () async {
+      final p = await started();
+      host.failShow = true;
+      local.failShow = true;
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      msg.onMessageCtl.add(rm('ev3'));
+      await pump();
+      expect(events.last.type, PushEventType.displayFailed);
+    });
+
+    test('native events wait for a listener, then arrive in order', () async {
+      final p = await started();
+      host.loggedEvents.addAll([
+        PushEventMsg(type: 'received', messageId: 'b1', atMillis: 1),
+        PushEventMsg(
+          type: 'imageFallback',
+          messageId: 'b1',
+          detail: 'image unavailable',
+          atMillis: 2,
+        ),
+        PushEventMsg(type: 'from-the-future', atMillis: 3),
+      ]);
+      await pump();
+      expect(host.loggedEvents, hasLength(3), reason: 'nobody listens yet');
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await pump();
+      expect(events.map((e) => e.type), [
+        PushEventType.received,
+        PushEventType.imageFallback,
+      ]);
+      expect(events.last.detail, 'image unavailable');
+      expect(host.loggedEvents, isEmpty);
+    });
+
+    test('resuming the app drains the native events', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await pump();
+      host.loggedEvents.add(PushEventMsg(type: 'displayed', atMillis: 5));
+      await moveTo(AppLifecycleState.resumed);
+      expect(events.map((e) => e.type), [PushEventType.displayed]);
+    });
+
+    test('show() emits displayed, and displayFailed when it throws', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await p.show(const PushNotification(id: 's1', title: 'T'));
+      host.failShow = true;
+      await expectLater(
+        p.show(const PushNotification(id: 's2', title: 'T')),
+        throwsStateError,
+      );
+      await pump();
+      expect(events.map((e) => (e.type, e.messageId)), [
+        (PushEventType.displayed, 's1'),
+        (PushEventType.displayFailed, 's2'),
+      ]);
     });
   });
 

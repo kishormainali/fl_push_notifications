@@ -67,6 +67,16 @@ class PushNotificationsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.New
             },
             canPost = { canPost(context) },
             notifier = { id, n -> nm.notify(id, n) },
+            onEvent = { type, c, detail ->
+                storage.events.add(
+                    PushEventMsg(
+                        type,
+                        (c.extras["messageId"] as? String) ?: c.id.toString(),
+                        detail,
+                        System.currentTimeMillis(),
+                    ),
+                )
+            },
             summary = { c ->
                 val key = c.groupKey ?: return@NotificationPresenter null
                 val channel = NotificationPlanner.resolveChannel(c.channelId, channels::exists, defaultChannel())
@@ -82,6 +92,8 @@ class PushNotificationsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.New
                     consumeLaunchThenDeliverRest(taps, { mainHandler.post(it) }, ::deliverLive)
                 },
                 resolveString = { key, args -> resolveStringResource(context, key, args) },
+                canceller = NotificationCanceller(SystemActiveNotifications(context)),
+                system = AndroidNotificationSystem(context),
             ),
         )
         flutterApi = PushFlutterApi(messenger).also { api ->

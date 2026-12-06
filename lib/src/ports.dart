@@ -25,6 +25,9 @@ abstract class MessagingPort {
   Stream<String> get onRegistered;
   Stream<String> get onUnregistered;
   Future<NotificationSettings> requestPermission();
+
+  /// The current permission, without asking.
+  Future<NotificationSettings> getNotificationSettings();
   Future<void> setForegroundPresentation({
     required bool alert,
     required bool badge,

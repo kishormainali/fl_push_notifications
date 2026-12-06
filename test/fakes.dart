@@ -121,6 +121,25 @@ class FakeMessagingPort implements MessagingPort {
   @override
   Future<NotificationSettings> requestPermission() =>
       throw UnimplementedError();
+
+  /// Returned by [getNotificationSettings].
+  AuthorizationStatus authorization = AuthorizationStatus.authorized;
+  @override
+  Future<NotificationSettings> getNotificationSettings() async =>
+      NotificationSettings(
+        authorizationStatus: authorization,
+        alert: AppleNotificationSetting.enabled,
+        announcement: AppleNotificationSetting.notSupported,
+        badge: AppleNotificationSetting.enabled,
+        carPlay: AppleNotificationSetting.notSupported,
+        lockScreen: AppleNotificationSetting.enabled,
+        notificationCenter: AppleNotificationSetting.enabled,
+        showPreviews: AppleShowPreviewSetting.always,
+        timeSensitive: AppleNotificationSetting.notSupported,
+        criticalAlert: AppleNotificationSetting.notSupported,
+        sound: AppleNotificationSetting.enabled,
+        providesAppNotificationSettings: AppleNotificationSetting.notSupported,
+      );
   @override
   Future<void> setForegroundPresentation({
     required bool alert,
@@ -151,6 +170,7 @@ class FakeLocalPort implements LocalPort {
 
   /// When set, `show` records the call and then waits for it to complete.
   Completer<void>? showGate;
+  bool failShow = false;
 
   @override
   Future<void> initialize({
@@ -175,6 +195,7 @@ class FakeLocalPort implements LocalPort {
   Future<void> show(PushMessage m, {required int id}) async {
     shown.add((m, id));
     await showGate?.future;
+    if (failShow) throw StateError('local show failed');
   }
 }
 
@@ -194,6 +215,48 @@ class FakeHostApi extends PushHostApi {
   /// model a process restart.
   Set<String> claimedIds = <String>{};
   final pendingDismissals = <String>[];
+
+  /// Diagnostics log of the native side.
+  final loggedEvents = <PushEventMsg>[];
+  int recordCalls = 0;
+  @override
+  Future<void> recordEvents(List<PushEventMsg> events) async {
+    recordCalls++;
+    loggedEvents.addAll(events);
+  }
+
+  @override
+  Future<List<PushEventMsg>> takeEvents() async {
+    final out = [...loggedEvents];
+    loggedEvents.clear();
+    return out;
+  }
+
+  final cancelledIds = <int>[];
+  final cancelledGroups = <String>[];
+  int cancelAllCalls = 0;
+  final activePayloads = <String>[];
+  bool notificationsEnabled = true;
+  final blockedChannels = <String>{};
+  final openedSettings = <String?>[];
+  @override
+  Future<void> cancelNotification(int id) async => cancelledIds.add(id);
+  @override
+  Future<void> cancelGroup(String groupKey) async =>
+      cancelledGroups.add(groupKey);
+  @override
+  Future<void> cancelAll() async => cancelAllCalls++;
+  @override
+  Future<List<String>> getActivePayloads() async => [...activePayloads];
+  @override
+  Future<bool> areNotificationsEnabled() async => notificationsEnabled;
+  @override
+  Future<bool> isChannelBlocked(String id) async =>
+      blockedChannels.contains(id);
+  @override
+  Future<void> openNotificationSettings(String? channelId) async =>
+      openedSettings.add(channelId);
+
   bool failClaim = false;
   @override
   Future<List<String>> takePendingDismissals() async {

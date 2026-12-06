@@ -23,6 +23,8 @@ class NotificationPresenter<I : Any>(
     private val notifier: (id: Int, notification: Notification) -> Unit,
     /** Builds the group summary for a notification with a group key. */
     private val summary: (NotificationContent) -> Pair<Int, Notification>? = { null },
+    /** Diagnostics: `(type, content, detail)`, e.g. `imageFallback`. */
+    private val onEvent: (type: String, content: NotificationContent, detail: String?) -> Unit = { _, _, _ -> },
 ) {
     suspend fun show(content: NotificationContent) {
         if (!canPost()) {
@@ -36,7 +38,11 @@ class NotificationPresenter<I : Any>(
         val cfg = config()
         if (cfg?.imageFirst == false) {
             post(content, null, update = false)
-            val image = load(url!!, cfg.imageHttpsOnly) ?: return
+            val image = load(url!!, cfg.imageHttpsOnly)
+            if (image == null) {
+                onEvent("imageFallback", content, "image unavailable")
+                return
+            }
             try {
                 post(content, image, update = true)
             } catch (e: CancellationException) {
@@ -44,6 +50,7 @@ class NotificationPresenter<I : Any>(
             } catch (e: Exception) {
                 // The text notification is already on screen.
                 Log.w(TAG, "adding the image failed, keeping the text notification: $e")
+                onEvent("imageFallback", content, "image post failed")
             }
             return
         }
@@ -61,6 +68,7 @@ class NotificationPresenter<I : Any>(
                 Log.w(TAG, "notification with image failed, retrying text-only: $e")
             }
         }
+        onEvent("imageFallback", content, if (image == null) "image unavailable" else "image post failed")
         post(content, null, update = false)
     }
 

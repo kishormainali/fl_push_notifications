@@ -56,6 +56,9 @@ class PushStorage(private val store: KeyValueStore) {
     /** Dismissals that happened while no engine was listening. */
     val dismissals = DismissQueue(store)
 
+    /** Diagnostics events waiting for the main isolate. */
+    val events = EventLog(store)
+
     fun getLastLaunchId(): String? = store.getString(KEY_LAST_LAUNCH_ID)
 
     fun setLastLaunchId(id: String) = store.putAll(mapOf(KEY_LAST_LAUNCH_ID to id))
@@ -71,6 +74,7 @@ class PushStorage(private val store: KeyValueStore) {
             CFG + "autoIncrementOnPush" to c.autoIncrementOnPush,
             CFG + "autoClearOnForeground" to c.autoClearOnForeground,
             CFG + "imageFirst" to c.imageFirst,
+            CFG + "cancelKey" to c.cancelKey,
             CFG + "hookHandle" to c.hookHandle,
         ),
     )
@@ -89,6 +93,7 @@ class PushStorage(private val store: KeyValueStore) {
             autoClearOnForeground = b("autoClearOnForeground") ?: return null,
             // Absent in a config saved by an older version: its behavior.
             imageFirst = b("imageFirst") ?: true,
+            cancelKey = s("cancelKey"),
             hookHandle = store.getLong(CFG + "hookHandle"),
         )
     }

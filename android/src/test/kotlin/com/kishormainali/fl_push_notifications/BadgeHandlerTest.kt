@@ -141,7 +141,7 @@ class PushStorageTest {
         val store = InMemoryStore()
         val s = PushStorage(store)
         assertNull(s.loadBackgroundConfig())
-        val c = BackgroundConfigMsg("d", "ck", "img", "t", "b", false, true, true, false, 42L)
+        val c = BackgroundConfigMsg("d", "ck", "img", "t", "b", false, true, true, "cancel_id", false, 42L)
         s.saveBackgroundConfig(c)
         assertEquals(c, PushStorage(store).loadBackgroundConfig())
         val noHook = c.copy(hookHandle = null, imageHttpsOnly = true)
@@ -153,7 +153,7 @@ class PushStorageTest {
     fun `config saved before imageFirst existed loads with imageFirst true`() {
         val store = InMemoryStore()
         val s = PushStorage(store)
-        s.saveBackgroundConfig(BackgroundConfigMsg("d", "ck", "img", "t", "b", true, false, false, false, null))
+        s.saveBackgroundConfig(BackgroundConfigMsg("d", "ck", "img", "t", "b", true, false, false, null, false, null))
         store.putAll(mapOf("push_notifications.bgConfig.imageFirst" to null))
         assertEquals(true, s.loadBackgroundConfig()?.imageFirst)
     }

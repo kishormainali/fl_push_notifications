@@ -35,7 +35,7 @@ private fun content(
 )
 
 private fun cfg(httpsOnly: Boolean = true, defaultChannel: String = "default", imageFirst: Boolean = true) =
-    BackgroundConfigMsg(defaultChannel, "channel_id", "image", "title", "body", httpsOnly, false, false, imageFirst, null)
+    BackgroundConfigMsg(defaultChannel, "channel_id", "image", "title", "body", httpsOnly, false, false, null, imageFirst, null)
 
 class NotificationPlannerTest {
     private val known = setOf("default", "chat")
@@ -225,6 +225,46 @@ class NotificationPresenterTextFirstTest {
     }
 }
 
+class NotificationPresenterEventTest {
+    private val events = mutableListOf<Pair<String, String?>>()
+
+    private fun presenter(imageFirst: Boolean, image: String?, failImagePost: Boolean = false) =
+        NotificationPresenter<String>(
+            config = { cfg(imageFirst = imageFirst) },
+            loadImage = { _, _ -> image },
+            build = { _, img, _ -> Notification().also { built = img != null } },
+            canPost = { true },
+            notifier = { _, _ ->
+                if (failImagePost && built) throw IllegalArgumentException("binder")
+            },
+            onEvent = { type, _, detail -> events += type to detail },
+        )
+
+    private var built = false
+    private val withImage = content(imageUrl = "https://i/x", style = ImageStyle.BIG_PICTURE)
+
+    @Test
+    fun `a missing image reports imageFallback in both modes`() = runBlocking {
+        presenter(imageFirst = true, image = null).show(withImage)
+        presenter(imageFirst = false, image = null).show(withImage)
+        assertEquals(listOf("imageFallback", "imageFallback"), events.map { it.first })
+    }
+
+    @Test
+    fun `an image that cannot be posted reports imageFallback`() = runBlocking {
+        presenter(imageFirst = true, image = "bitmap", failImagePost = true).show(withImage)
+        assertEquals(listOf("imageFallback"), events.map { it.first })
+    }
+
+    @Test
+    fun `no event when the image shows or none was requested`() = runBlocking {
+        presenter(imageFirst = true, image = "bitmap").show(withImage)
+        presenter(imageFirst = false, image = "bitmap").show(withImage)
+        presenter(imageFirst = true, image = null).show(content())
+        assertTrue(events.isEmpty())
+    }
+}
+
 class NotificationPresenterTest {
     private val posted = mutableListOf<Int>()
     private val built = mutableListOf<Pair<NotificationContent, String?>>()
@@ -371,7 +411,9 @@ class NotificationPresenterTest {
 
 class FakeChannelStore : ChannelStore {
     val channels = linkedMapOf<String, ChannelSpec>()
+    val blocked = mutableSetOf<String>()
     var upserts = 0
+    override fun isBlocked(id: String) = id in blocked
     override fun exists(id: String) = id in channels
     override fun upsert(spec: ChannelSpec) {
         upserts++
@@ -415,6 +457,14 @@ class ChannelManagerTest {
         val e = assertFailsWith<FlutterError> { manager.delete("default") }
         assertEquals("default-channel", e.code)
         assertTrue(store.exists("default"))
+    }
+
+    @Test
+    fun `isBlocked reflects the store`() {
+        manager.create(config())
+        assertEquals(false, manager.isBlocked("chat"))
+        store.blocked.add("chat")
+        assertEquals(true, manager.isBlocked("chat"))
     }
 
     @Test
