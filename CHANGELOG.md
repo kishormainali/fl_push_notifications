@@ -1,4 +1,4 @@
-## 0.3.0 (unreleased)
+## 0.3.0
 
 * Fix: a message id is now remembered natively (last 100 ids, 24 hours,
   shared by every engine and surviving process restarts). A push redelivered

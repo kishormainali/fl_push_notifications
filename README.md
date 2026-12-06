@@ -35,7 +35,7 @@ Or in `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  fl_push_notifications: ^0.2.0
+  fl_push_notifications: ^0.3.0
   firebase_core: ^5.2.0
 ```
 
