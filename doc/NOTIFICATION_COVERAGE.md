@@ -18,6 +18,7 @@ Dart/Swift/Kotlin unit tests; "Manual" means it needs a device
 | tap that launches the app | terminated | `getInitialMessage` / launch payload | same, plus held `onMessageOpenedApp` (see README, UIScene) | Unit, simulator |
 | `show()` with buttons / group | any | Action intents carry `actionId`; group summary posted; delete intent reports dismissals | Category with `customDismissAction`; thread identifier; dismiss and action responses | Unit (Dart, Kotlin planner, Swift), Manual |
 | same `messageId` delivered twice | any | Shown once, badge counted once, also after the app process was killed | Same | Unit, Manual (process death) |
+| data-only containing `cancelKey` (opt-in) | any | Cancels the notification with that message id; nothing shown; hook still runs | Same | Unit |
 
 ## Known gaps
 

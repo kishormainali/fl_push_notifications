@@ -295,6 +295,42 @@ This applies to notifications the plugin posts itself (data-only messages and
 `show()`); a notification message that the OS shows relies on the iOS
 extension or the FCM SDK as before.
 
+## Cancel, inspect and retract
+
+```dart
+await push.cancel(messageId);          // one notification
+await push.cancelGroup('chat');        // a group (and its summary)
+await push.cancelAll();                // everything this app shows
+final active = await push.getActive(); // List<PushMessage> posted by the plugin
+```
+
+**Remote retract.** Opt in with `init(cancelKey: 'cancel_id')`. A data-only push
+that carries that key cancels the notification whose message id equals its
+value. Nothing is displayed, the duplicate/badge logic is skipped, and your
+background hook still runs:
+
+```json
+{ "data": { "cancel_id": "<messageId of the notification to remove>" } }
+```
+
+The default is `null` (off), so existing payloads are never reinterpreted.
+
+## Permission and channel state
+
+```dart
+final status = await push.getPermissionStatus(); // never prompts
+await push.openNotificationSettings();           // app settings
+await push.openNotificationSettings(channelId: 'chat'); // Android 8+ channel page
+final blocked = await push.isChannelBlocked('chat');    // Android: importance none
+```
+
+## Diagnostics
+
+`push.onEvent` emits a `PushEvent` (`received`, `displayed`, `duplicate`,
+`retracted`, `imageFallback`, `displayFailed`) with the message id and detail.
+Events raised in the background isolate are kept in a bounded native log (200)
+and delivered once a listener subscribes.
+
 ## Guarantees
 
 - A tap is never silently dropped: with no decision maker it is logged and kept

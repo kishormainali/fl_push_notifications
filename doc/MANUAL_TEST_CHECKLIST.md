@@ -195,3 +195,14 @@ thread. Swipe one away with the app running: `onDismiss` emits it.
       notification content intents, and a fallback small icon is used when none
       is set. Verify on an Android 14+ device that tapping a foreground local
       notification (text-only) still opens the app and delivers the tap.
+- [ ] **[DEFERRED RISK]** Retract push: with `init(cancelKey: 'cancel_id')`,
+      send a data-only push, then another with `cancel_id=<its messageId>`:
+      the notification disappears with no new one and no sound. Android 8/13/14,
+      iOS 16/17 (iOS needs a background wake-up).
+- [ ] **[DEFERRED RISK]** Blocked channel: turn a channel off in system
+      settings; `isChannelBlocked` returns true and
+      `openNotificationSettings(channelId:)` opens that channel's page.
+- [ ] **[DEFERRED RISK]** `cancel`, `cancelGroup`, `cancelAll`, `getActive`
+      match what the shade shows (group summary goes with its last child).
+- [ ] **[DEFERRED RISK]** `onEvent`: kill the app, receive a push, reopen and
+      subscribe; the `received`/`displayed` events arrive once.

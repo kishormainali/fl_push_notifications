@@ -26,6 +26,19 @@
   `takePendingDismissals`.
 * Fix (iOS): the Notification Service Extension could still be holding the
   downloaded image file when its content handler ran.
+* New: `cancel(id)`, `cancelGroup(key)`, `cancelAll()` and `getActive()` to
+  remove and inspect notifications. Pigeon: `cancelNotification`,
+  `cancelGroup`, `cancelAll`, `getActivePayloads`.
+* New: remote retract. `init(cancelKey: ...)` makes a data-only push carrying
+  that key cancel the notification with that message id. Opt-in: the default is
+  `null` (the plan proposed `'cancel_id'`, which would reinterpret existing
+  payloads). Pigeon: `BackgroundConfigMsg.cancelKey`.
+* New: `getPermissionStatus()`, `openNotificationSettings({channelId})` and
+  `isChannelBlocked(id)`. Pigeon: `areNotificationsEnabled`, `isChannelBlocked`,
+  `openNotificationSettings`.
+* New: `onEvent` diagnostics stream (`PushEvent`, `PushEventType`). Background
+  events go through a bounded native log (200). Pigeon: `PushEventMsg`,
+  `recordEvents`, `takeEvents`.
 
 ## 0.2.0
 

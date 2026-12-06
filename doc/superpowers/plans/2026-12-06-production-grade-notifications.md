@@ -81,7 +81,7 @@ then consistency, then new APIs, then the architectural spike.
 `PushNotifications.cancel(String id)`, `cancelGroup(String groupKey)`, `cancelAll()`, `getActive()` (returns `List<PushMessage>`). Android: `NotificationManager.cancel` with `stableLocalId`, group summary removed when the last child goes; `getActiveNotifications` (API 23+). iOS: `removeDeliveredNotifications` / `getDeliveredNotifications`. Pigeon methods; Dart fakes.
 
 ### 3.2 Remote retract
-New `init(cancelKey: 'cancel_id')`: a data-only push containing that key cancels the notification with that message id (works in background handler and foreground), does not display anything, and still runs the hook. Covers logout, read-on-another-device, expired offers. Document the server payload in the README.
+New `init(cancelKey: ...)` (**implemented as opt-in, default `null`**, not `'cancel_id'`, so existing payloads are not reinterpreted; docs use `'cancel_id'` as the example): a data-only push containing that key cancels the notification with that message id (works in background handler and foreground), does not display anything, and still runs the hook. Covers logout, read-on-another-device, expired offers. Document the server payload in the README.
 
 ### 3.3 Permission and channel state
 - `getPermissionStatus()` (no prompt) returning `PushPermissionStatus`.
@@ -95,6 +95,8 @@ Android: `NotificationManagerCompat.areNotificationsEnabled`, `getNotificationCh
 ---
 
 ## Phase 4: Spike (decision gate, not committed work)
+
+**Status:** Phases 1-3 implemented. Phase 4 desk research done, verdict (c): see `doc/NATIVE_ANDROID_DATA_ONLY_SPIKE.md` (no device measurements).
 
 ### 4.1 Native Android handling of data-only pushes
 **Problem:** every background data-only push boots a Flutter isolate only to read config the native side already persists.
