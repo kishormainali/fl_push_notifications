@@ -73,10 +73,10 @@ class BadgeHandler(
 
     fun storedCount(): Long = store.getLong(KEY_COUNT) ?: 0L
 
-    fun setBadgeCount(count: Long) {
+    fun setBadgeCount(count: Long) = synchronized(LOCK) {
         val c = count.coerceIn(0L, Int.MAX_VALUE.toLong())
         store.putAll(mapOf(KEY_COUNT to c))
-        val v = vendor ?: return
+        val v = vendor ?: return@synchronized
         try {
             sender.send(v, c.toInt())
         } catch (e: Exception) {
@@ -86,15 +86,21 @@ class BadgeHandler(
 
     fun clearBadge() = setBadgeCount(0)
 
-    fun incrementBadge(): Long {
+    /**
+     * Read-modify-write under a process-wide lock: the main and the background
+     * engine each own a handler over the same store, so an instance lock would
+     * not stop them from losing increments.
+     */
+    fun incrementBadge(): Long = synchronized(LOCK) {
         val next = storedCount() + 1
         setBadgeCount(next)
-        return next
+        next
     }
 
     companion object {
         const val KEY_COUNT = "push_notifications.badgeCount"
         private const val TAG = "fl_push_notifications"
+        private val LOCK = Any()
 
         fun create(context: Context): BadgeHandler {
             val app = context.applicationContext

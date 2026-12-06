@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 
 enum class NotificationStyleKind { BIG_PICTURE, BIG_TEXT, PLAIN }
@@ -31,6 +32,10 @@ data class NotificationPlan(
     val clearBigLargeIcon: Boolean = false,
     val groupKey: String? = null,
     val actions: List<PlannedAction> = emptyList(),
+    /** An update of an already posted notification: it must not sound or vibrate again. */
+    val alertOnce: Boolean = false,
+    /** Accent color (ARGB) from the FCM notification, if any. */
+    val color: Int? = null,
 )
 
 object NotificationPlanner {
@@ -39,6 +44,7 @@ object NotificationPlanner {
         hasBitmap: Boolean,
         channelExists: (String) -> Boolean,
         defaultChannelId: String?,
+        update: Boolean = false,
     ): NotificationPlan {
         val channelId = resolveChannel(content.channelId, channelExists, defaultChannelId)
         val style = when {
@@ -60,6 +66,8 @@ object NotificationPlanner {
             actions = content.actions.map {
                 PlannedAction(it.id, it.title, payloadJson(content, channelId, it.id))
             },
+            alertOnce = update,
+            color = (content.extras["color"] as? Number)?.toInt(),
         )
     }
 
@@ -182,8 +190,10 @@ object NotificationBuilder {
         bitmap: Bitmap?,
         channelExists: (String) -> Boolean = { true },
         defaultChannelId: String? = null,
+        /** True when replacing the same notification already shown without its image. */
+        update: Boolean = false,
     ): Notification {
-        val plan = NotificationPlanner.plan(content, bitmap != null, channelExists, defaultChannelId)
+        val plan = NotificationPlanner.plan(content, bitmap != null, channelExists, defaultChannelId, update)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, plan.channelId)
         } else {
@@ -194,6 +204,10 @@ object NotificationBuilder {
             .setContentTitle(plan.title)
             .setContentText(plan.body)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(plan.alertOnce)
+        plan.color?.let { b.setColor(it) }
+        // Read back by getActive(): the PendingIntent's extras cannot be.
+        b.addExtras(Bundle().apply { putString(PAYLOAD_EXTRA, plan.payload) })
         plan.number?.let { b.setNumber(it) }
         when (plan.style) {
             NotificationStyleKind.BIG_PICTURE -> {

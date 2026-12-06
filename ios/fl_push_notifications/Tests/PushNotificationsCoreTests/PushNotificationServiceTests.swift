@@ -127,6 +127,7 @@ final class PushNotificationServiceTests: XCTestCase {
     XCTAssertEqual(calls.count, 1)
     XCTAssertEqual(calls.first?.attachments.count, 1)
     XCTAssertEqual(calls.first?.title, "T")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "the download is deleted once attached")
   }
 
   func testImageUrlLookup() {

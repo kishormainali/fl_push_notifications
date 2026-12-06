@@ -5,14 +5,21 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
-import java.security.MessageDigest
 
 /**
- * Downloads notification images into [cacheDir] (a temp/cache directory),
- * keyed by a hash of the URL. Every failure yields `null` so callers can
- * fall back to a text-only notification.
+ * Downloads notification images into [cacheDir] (a temp/cache directory).
+ * Every failure yields `null` so callers can fall back to a text-only
+ * notification.
+ *
+ * There is no cache: an image is used for one notification, so each download
+ * gets its own file and the caller deletes it once the image is decoded.
+ * Files that outlive a crash are swept ([staleAfterMs] after their last
+ * write) at the start of the next download.
  */
-class ImageDownloader(private val cacheDir: File) {
+class ImageDownloader(
+    private val cacheDir: File,
+    private val staleAfterMs: Long = STALE_AFTER_MS,
+) {
 
     fun download(url: String, timeoutMs: Long, maxBytes: Long, httpsOnly: Boolean): File? =
         download(url, timeoutMs, maxBytes, schemePolicy(httpsOnly))
@@ -44,8 +51,7 @@ class ImageDownloader(private val cacheDir: File) {
     ): File? {
         var current = parse(url) ?: return fail("malformed url")
         if (!isAllowed(current)) return fail("url not allowed")
-        val target = File(cacheDir, "push_notifications_img_${sha256(url)}")
-        if (target.isFile && target.length() > 0) return target
+        sweepStale()
 
         // One budget for the whole download, redirects included: every hop
         // only gets what is left of it.
@@ -73,7 +79,7 @@ class ImageDownloader(private val cacheDir: File) {
                 if (conn.contentLengthLong > maxBytes) return fail("content-length over cap")
 
                 cacheDir.mkdirs()
-                val tmp = File.createTempFile("push_notifications_img_", ".part", cacheDir)
+                val tmp = File.createTempFile(FILE_PREFIX, ".img", cacheDir)
                 part[0] = tmp
                 var total = 0L
                 conn.inputStream.use { input ->
@@ -90,12 +96,19 @@ class ImageDownloader(private val cacheDir: File) {
                     }
                 }
                 if (total == 0L) return fail("empty body")
-                if (!tmp.renameTo(target)) return fail("rename failed")
                 part[0] = null
-                return target
+                return tmp
             } finally {
                 conn.disconnect()
             }
+        }
+    }
+
+    /** Deletes this downloader's files older than [staleAfterMs] (left by a crash). */
+    private fun sweepStale() {
+        val cutoff = System.currentTimeMillis() - staleAfterMs
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.name.startsWith(FILE_PREFIX) && f.lastModified() < cutoff) f.delete()
         }
     }
 
@@ -107,6 +120,8 @@ class ImageDownloader(private val cacheDir: File) {
     companion object {
         private const val TAG = "fl_push_notifications"
         private const val MAX_REDIRECTS = 5
+        private const val FILE_PREFIX = "push_notifications_img_"
+        const val STALE_AFTER_MS = 60L * 60 * 1000
 
         /** https always; http only when [httpsOnly] is false; nothing else. */
         fun schemePolicy(httpsOnly: Boolean): (URL) -> Boolean = { u ->
@@ -120,9 +135,5 @@ class ImageDownloader(private val cacheDir: File) {
         } catch (e: Exception) {
             null
         }
-
-        private fun sha256(s: String): String =
-            MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
-                .joinToString("") { "%02x".format(it) }
     }
 }

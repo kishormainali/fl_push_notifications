@@ -172,9 +172,17 @@ thread. Swipe one away with the app running: `onDismiss` emits it.
 - [ ] **[DEFERRED RISK]** Android big-picture rendering (collapsed and expanded):
       collapsed shows a sharp thumbnail large icon; expanded shows the picture
       once (no repeated large icon).
-- [ ] **[DEFERRED RISK]** iOS image cache pruning: after more than 50 distinct
-      image pushes, `<tmp>/push_notifications_images` holds at most 50 files;
-      an image URL that returns an HTML page shows text-only and leaves no file.
+- [ ] **[DEFERRED RISK]** Image files are removed after posting: after several
+      image pushes, `cache/push_notifications_images` (Android) and
+      `<tmp>/push_notifications_images` (iOS) hold no leftover files; an image
+      URL that returns an HTML page shows text-only and leaves no file.
+- [ ] **[DEFERRED RISK]** Redelivery after process death: send a data-only push,
+      force-stop the app, redeliver the same `messageId` (resend with the same
+      id from a test script): shown once, badge counted once.
+- [ ] **[DEFERRED RISK]** `imageFirst: false` with a slow image (use a URL that
+      takes ~8 s): the text appears immediately, the picture arrives later as
+      an update with no second sound or vibration. On iOS check that the banner
+      does not play again and the notification list shows one entry.
 - [ ] **[DEFERRED RISK]** Channel group (`groupId`) appears in system settings.
 - [ ] **[DEFERRED RISK]** Repeated id replaces the existing notification on both
       platforms.
@@ -187,3 +195,14 @@ thread. Swipe one away with the app running: `onDismiss` emits it.
       notification content intents, and a fallback small icon is used when none
       is set. Verify on an Android 14+ device that tapping a foreground local
       notification (text-only) still opens the app and delivers the tap.
+- [ ] **[DEFERRED RISK]** Retract push: with `init(cancelKey: 'cancel_id')`,
+      send a data-only push, then another with `cancel_id=<its messageId>`:
+      the notification disappears with no new one and no sound. Android 8/13/14,
+      iOS 16/17 (iOS needs a background wake-up).
+- [ ] **[DEFERRED RISK]** Blocked channel: turn a channel off in system
+      settings; `isChannelBlocked` returns true and
+      `openNotificationSettings(channelId:)` opens that channel's page.
+- [ ] **[DEFERRED RISK]** `cancel`, `cancelGroup`, `cancelAll`, `getActive`
+      match what the shade shows (group summary goes with its last child).
+- [ ] **[DEFERRED RISK]** `onEvent`: kill the app, receive a push, reopen and
+      subscribe; the `received`/`displayed` events arrive once.

@@ -4,10 +4,11 @@ import 'dart:ui' show CallbackHandle, PluginUtilities;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform;
+    show TargetPlatform, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import 'events.dart';
 import 'messages.g.dart';
 import 'push_message.dart';
 
@@ -39,6 +40,9 @@ NotificationContent buildNativeContent({
   int? badge,
   String? groupKey,
   List<NotificationAction> actions = const [],
+
+  /// Android accent color as ARGB (`FCM notification.android.color`).
+  int? color,
 }) {
   final hasImage = imageUrl != null && imageUrl.isNotEmpty;
   return NotificationContent(
@@ -53,7 +57,7 @@ NotificationContent buildNativeContent({
     groupKey: groupKey,
     actions: actions,
     // Native tap payload uses this as its `id` so taps dedupe by messageId.
-    extras: messageId != null ? {'messageId': messageId} : const {},
+    extras: {'messageId': ?messageId, 'color': ?color},
   );
 }
 
@@ -81,11 +85,22 @@ NotificationContent contentFromRemote(
   badge: badge,
 );
 
+// In-memory duplicate guard: the fast path, and the fallback when the native
+// message-id store (`claimMessageId`, which survives process restarts and is
+// shared by every engine) cannot be reached.
 final LinkedHashSet<String> _seen = LinkedHashSet<String>();
 const int _seenCapacity = 50;
 // Ids whose display is in progress, so overlapping invocations of the same
 // messageId cannot both pass the duplicate check.
 final Set<String> _inFlight = <String>{};
+
+/// Clears the in-memory duplicate state, as a fresh background isolate would
+/// have it.
+@visibleForTesting
+void resetBackgroundHandlerState() {
+  _seen.clear();
+  _inFlight.clear();
+}
 
 Future<void> _defaultInitFirebase() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -97,6 +112,24 @@ Future<void> Function(RemoteMessage)? _defaultResolveHook(int handle) {
     CallbackHandle.fromRawHandle(handle),
   );
   return cb as Future<void> Function(RemoteMessage)?;
+}
+
+void _remember(String id) {
+  _seen.add(id);
+  while (_seen.length > _seenCapacity) {
+    _seen.remove(_seen.first);
+  }
+}
+
+/// The message id a retract message asks to remove, or `null` when it is not
+/// one (retracting is off, the message has a notification block, or the key
+/// is missing or empty).
+String? retractTarget(RemoteMessage m, String? cancelKey) {
+  if (cancelKey == null || cancelKey.isEmpty || m.notification != null) {
+    return null;
+  }
+  final v = m.data[cancelKey]?.toString();
+  return (v == null || v.isEmpty) ? null : v;
 }
 
 /// Testable body of [pushBackgroundHandler]. Never throws.
@@ -112,10 +145,41 @@ Future<void> handleBackgroundMessage(
   // Empty-string ids count as absent. Claim the id before the first await.
   final id = m.messageId;
   final hasId = id != null && id.isNotEmpty;
-  final duplicate = hasId && (_seen.contains(id) || !_inFlight.add(id));
+  var duplicate = hasId && (_seen.contains(id) || !_inFlight.add(id));
   final claimed = hasId && !duplicate;
+  var nativeClaim = false;
+  final api = host ?? PushHostApi();
+
+  // Diagnostics, written to the native log in one call: this isolate cannot
+  // reach the app's `onEvent` stream, which drains the log later.
+  final events = <PushEventMsg>[];
+  void log(PushEventType t, {String? messageId, String? detail}) =>
+      events.add(toEventMsg(t, messageId: messageId ?? id, detail: detail));
+  Future<void> flushEvents() async {
+    if (events.isEmpty) return;
+    final batch = [...events];
+    events.clear();
+    try {
+      await api.recordEvents(batch);
+    } catch (e) {
+      debugPrint('fl_push_notifications: recording events failed: $e');
+    }
+  }
+
   try {
-    final api = host ?? PushHostApi();
+    if (claimed) {
+      // The native record outlives this isolate and process, so a redelivery
+      // is recognized even when `_seen` is empty again.
+      try {
+        if (await api.claimMessageId(id)) {
+          nativeClaim = true;
+        } else {
+          duplicate = true;
+        }
+      } catch (e) {
+        debugPrint('fl_push_notifications: claimMessageId failed: $e');
+      }
+    }
     final config = await api.loadBackgroundConfig();
     final defaultChannel = config?.defaultChannelId ?? 'default';
     final channelKey = config?.channelKey ?? 'channel_id';
@@ -125,59 +189,78 @@ Future<void> handleBackgroundMessage(
     // delivered twice therefore shows twice: there is nothing to dedupe on.
     final effectiveId = hasId ? id : generateMessageId();
 
-    // Increment first so a shown notification can carry the running count.
-    // Every message increments, duplicates and notification-block messages
-    // included; a failure only means the notification has no badge. Only iOS
-    // puts the count on the notification (`content.badge` is the absolute
-    // icon value). On Android `setNumber` is the item count of one
-    // notification and launchers sum it across notifications, so the
-    // running total lives only in the vendor badge counter.
-    int? badge;
-    if (config?.autoIncrementOnPush ?? false) {
+    final retract = retractTarget(m, config?.cancelKey);
+    if (duplicate) {
+      log(PushEventType.duplicate);
+    } else if (retract != null) {
+      log(PushEventType.received);
       try {
-        badge = await api.incrementBadge();
+        await api.cancelNotification(stableLocalId(retract));
+        log(PushEventType.retracted, detail: retract);
       } catch (e) {
-        debugPrint('fl_push_notifications: incrementBadge failed: $e');
+        debugPrint('fl_push_notifications: retract of $retract failed: $e');
       }
-    }
-
-    // A notification block is displayed by the OS; never display twice.
-    if (m.notification == null && !duplicate) {
-      final content = contentFromRemote(
-        m,
-        imageKey: config?.imageKey ?? 'image',
-        titleKey: config?.titleKey ?? 'title',
-        bodyKey: config?.bodyKey ?? 'body',
-        channelId: m.data[channelKey]?.toString().isNotEmpty == true
-            ? m.data[channelKey].toString()
-            : defaultChannel,
-        messageId: effectiveId,
-        badge: (platform ?? defaultTargetPlatform) == TargetPlatform.iOS
-            ? badge
-            : null,
-      );
-      final empty =
-          (content.title ?? '').isEmpty && (content.body ?? '').isEmpty;
-      if (empty) {
-        debugPrint(
-          'fl_push_notifications: data-only message has no title/body',
-        );
-      } else {
+    } else {
+      log(PushEventType.received);
+      // Increment first so a shown notification can carry the running count.
+      // Every new message increments, notification-block messages included
+      // but not duplicates; a failure only means the notification has no
+      // badge. Only iOS puts the count on the notification (`content.badge`
+      // is the absolute icon value). On Android `setNumber` is the item count
+      // of one notification and launchers sum it across notifications, so the
+      // running total lives only in the vendor badge counter.
+      int? badge;
+      if (config?.autoIncrementOnPush ?? false) {
         try {
-          await api.showNotification(content);
-          // Record only after a successful show so a redelivery can retry.
-          if (hasId) {
-            _seen.add(id);
-            while (_seen.length > _seenCapacity) {
-              _seen.remove(_seen.first);
+          badge = await api.incrementBadge();
+        } catch (e) {
+          debugPrint('fl_push_notifications: incrementBadge failed: $e');
+        }
+      }
+
+      // A notification block is displayed by the OS; never display twice.
+      if (m.notification == null) {
+        final content = contentFromRemote(
+          m,
+          imageKey: config?.imageKey ?? 'image',
+          titleKey: config?.titleKey ?? 'title',
+          bodyKey: config?.bodyKey ?? 'body',
+          channelId: m.data[channelKey]?.toString().isNotEmpty == true
+              ? m.data[channelKey].toString()
+              : defaultChannel,
+          messageId: effectiveId,
+          badge: (platform ?? defaultTargetPlatform) == TargetPlatform.iOS
+              ? badge
+              : null,
+        );
+        final empty =
+            (content.title ?? '').isEmpty && (content.body ?? '').isEmpty;
+        if (empty) {
+          debugPrint(
+            'fl_push_notifications: data-only message has no title/body',
+          );
+        } else {
+          try {
+            await api.showNotification(content);
+            // Record only after a successful show so a redelivery can retry.
+            if (hasId) _remember(id);
+            log(PushEventType.displayed);
+          } catch (e) {
+            debugPrint('fl_push_notifications: showNotification failed: $e');
+            log(PushEventType.displayFailed, detail: '$e');
+            if (nativeClaim && id != null) {
+              // Let a redelivery try again.
+              try {
+                await api.releaseMessageId(id);
+              } catch (_) {}
             }
           }
-        } catch (e) {
-          debugPrint('fl_push_notifications: showNotification failed: $e');
         }
       }
     }
     if (claimed) _inFlight.remove(id);
+    if (duplicate && hasId) _remember(id);
+    await flushEvents();
 
     final handle = config?.hookHandle;
     if (handle != null) {
@@ -201,5 +284,6 @@ Future<void> handleBackgroundMessage(
     debugPrint('fl_push_notifications: background handler failed: $e');
   } finally {
     if (claimed) _inFlight.remove(id);
+    await flushEvents();
   }
 }

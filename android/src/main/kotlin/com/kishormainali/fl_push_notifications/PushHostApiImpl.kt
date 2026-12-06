@@ -14,6 +14,8 @@ class PushHostApiImpl(
     private val takeLaunchPayload: () -> String?,
     /** Resolves an app string resource by name; null when missing. */
     private val resolveString: (String, List<String>) -> String? = { _, _ -> null },
+    private val canceller: NotificationCanceller? = null,
+    private val system: NotificationSystem? = null,
 ) : PushHostApi {
     override fun isBadgeSupported(): Boolean = badge.isBadgeSupported()
     override fun setBadgeCount(count: Long) = badge.setBadgeCount(count)
@@ -27,6 +29,19 @@ class PushHostApiImpl(
     override fun saveBackgroundConfig(config: BackgroundConfigMsg) =
         storage.saveBackgroundConfig(config)
     override fun loadBackgroundConfig(): BackgroundConfigMsg? = storage.loadBackgroundConfig()
+    override fun cancelNotification(id: Long) = requireNotNull(canceller).cancel(id.toInt())
+    override fun cancelGroup(groupKey: String) = requireNotNull(canceller).cancelGroup(groupKey)
+    override fun cancelAll() = requireNotNull(canceller).cancelAll()
+    override fun getActivePayloads(): List<String> = requireNotNull(canceller).payloads()
+    override fun areNotificationsEnabled(): Boolean = system?.enabled() ?: true
+    override fun isChannelBlocked(id: String): Boolean = channels.isBlocked(id)
+    override suspend fun openNotificationSettings(channelId: String?) =
+        requireNotNull(system).openSettings(channelId)
+    override fun recordEvents(events: List<PushEventMsg>) = events.forEach(storage.events::add)
+    override fun takeEvents(): List<PushEventMsg> = storage.events.take()
+    override fun takePendingDismissals(): List<String> = storage.dismissals.take()
+    override fun claimMessageId(id: String): Boolean = storage.messageIds.claim(id)
+    override fun releaseMessageId(id: String) = storage.messageIds.release(id)
     override fun consumeLaunchPayload(): String? = takeLaunchPayload()
     override fun resolveLocalizedString(key: String, args: List<String>): String? =
         resolveString(key, args)

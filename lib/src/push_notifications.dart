@@ -10,6 +10,7 @@ import 'badge.dart';
 
 import 'background_handler.dart';
 import 'config.dart';
+import 'events.dart';
 import 'messages.g.dart';
 import 'ports.dart';
 import 'ports_impl.dart';
@@ -90,6 +91,7 @@ class PushNotifications {
   String _imageKey = 'image';
   String _titleKey = 'title';
   String _bodyKey = 'body';
+  String? _cancelKey;
   BadgeConfig _badge = BadgeConfig();
   final Set<String> _channelIds = {};
 
@@ -121,6 +123,12 @@ class PushNotifications {
   /// notification payload lacks an image, title or body. [imageHttpsOnly]
   /// restricts image downloads to https. When [autoRegister] is true the app
   /// is registered with FCM, delivering its installation id on [onRegistered].
+  /// A data-only message whose data has [cancelKey] set to a message id removes
+  /// that notification instead of showing one (see [cancel]); off by default.
+  /// By default a notification with an image waits for the download; with
+  /// [imageFirst] false its text is shown at once and the same notification
+  /// is then updated with the image (without sounding again). If the image
+  /// cannot be fetched the text notification stays.
   ///
   /// Repeat calls return the first call's future; a failed call may be retried.
   Future<void> init({
@@ -136,6 +144,8 @@ class PushNotifications {
     String bodyKey = 'body',
     bool imageHttpsOnly = true,
     bool autoRegister = true,
+    bool imageFirst = true,
+    String? cancelKey,
   }) {
     // Repeat and concurrent calls share the in-flight (or finished) future. A
     // failure clears it so a retry can run again.
@@ -154,6 +164,8 @@ class PushNotifications {
       imageHttpsOnly: imageHttpsOnly,
       onBackgroundMessage: onBackgroundMessage,
       autoRegister: autoRegister,
+      imageFirst: imageFirst,
+      cancelKey: cancelKey,
     );
     _initFuture = f;
     f.catchError((Object _) {
@@ -180,6 +192,8 @@ class PushNotifications {
     required bool imageHttpsOnly,
     required BackgroundMessageHook? onBackgroundMessage,
     required bool autoRegister,
+    required bool imageFirst,
+    required String? cancelKey,
   }) async {
     final list = channels.isEmpty
         ? [PushChannel(id: defaultChannelId, name: 'General')]
@@ -209,6 +223,7 @@ class PushNotifications {
     _titleKey = titleKey;
     _bodyKey = bodyKey;
     _showForeground = showForegroundNotifications;
+    _cancelKey = (cancelKey == null || cancelKey.isEmpty) ? null : cancelKey;
     _badge = badge ?? BadgeConfig();
 
     // Tracked before anything can deliver a tap; cancelled with the other
@@ -218,8 +233,9 @@ class PushNotifications {
     _subs.add(
       _lifecycleStates().listen((s) {
         _noteLifecycle(s);
-        if (_badge.autoClearOnForeground && s == AppLifecycleState.resumed) {
-          unawaited(_clearBadgeSafely());
+        if (s == AppLifecycleState.resumed) {
+          unawaited(_drainEvents());
+          if (_badge.autoClearOnForeground) unawaited(_clearBadgeSafely());
         }
       }),
     );
@@ -231,7 +247,7 @@ class PushNotifications {
         onTap: _onLocalTap,
         onBackgroundTap: pushLocalBackgroundTap,
       ),
-      _saveBackgroundConfig(imageHttpsOnly, onBackgroundMessage),
+      _saveBackgroundConfig(imageHttpsOnly, imageFirst, onBackgroundMessage),
     ]);
     if (isIOS) {
       await _messaging.setForegroundPresentation(
@@ -255,6 +271,8 @@ class PushNotifications {
       }
 
       await _deliverLaunchTaps();
+      unawaited(_replayDismissals());
+      unawaited(_drainEvents());
 
       if (autoRegister) {
         // Listeners first so the registration event cannot be missed. Not
@@ -285,6 +303,7 @@ class PushNotifications {
 
   Future<void> _saveBackgroundConfig(
     bool imageHttpsOnly,
+    bool imageFirst,
     BackgroundMessageHook? hook,
   ) async {
     int? handle;
@@ -307,6 +326,8 @@ class PushNotifications {
         imageHttpsOnly: imageHttpsOnly,
         autoIncrementOnPush: _badge.autoIncrementOnPush,
         autoClearOnForeground: _badge.autoClearOnForeground,
+        imageFirst: imageFirst,
+        cancelKey: _cancelKey,
         hookHandle: handle,
       ),
     );
@@ -414,18 +435,20 @@ class PushNotifications {
   /// `POST_NOTIFICATIONS` runtime permission) and returns the outcome.
   Future<PushPermissionStatus> requestPermission() async {
     final s = await _messaging.requestPermission();
-    var status = switch (s.authorizationStatus) {
-      AuthorizationStatus.authorized => PushPermissionStatus.granted,
-      AuthorizationStatus.provisional => PushPermissionStatus.provisional,
-      AuthorizationStatus.denied => PushPermissionStatus.denied,
-      AuthorizationStatus.notDetermined => PushPermissionStatus.notDetermined,
-      _ => PushPermissionStatus.denied,
-    };
+    var status = _permissionFrom(s.authorizationStatus);
     if (!isIOS && !await _local.requestAndroidPermission()) {
       status = PushPermissionStatus.denied;
     }
     return status;
   }
+
+  PushPermissionStatus _permissionFrom(AuthorizationStatus s) => switch (s) {
+    AuthorizationStatus.authorized => PushPermissionStatus.granted,
+    AuthorizationStatus.provisional => PushPermissionStatus.provisional,
+    AuthorizationStatus.denied => PushPermissionStatus.denied,
+    AuthorizationStatus.notDetermined => PushPermissionStatus.notDetermined,
+    _ => PushPermissionStatus.denied,
+  };
 
   /// The FCM registration token, or `null` if unavailable.
   Future<String?> get token => _messaging.getToken();
@@ -610,31 +633,143 @@ class PushNotifications {
     final channelId = (requested != null && _channelIds.contains(requested))
         ? requested
         : _defaultChannelId;
-    await _host.showNotification(
-      buildNativeContent(
-        messageId: id,
-        title: n.title,
-        body: n.body,
-        channelId: channelId,
-        data: n.data,
-        imageUrl: n.imageUrl,
-        groupKey: n.groupKey,
-        actions: [
-          for (final a in n.actions)
-            NotificationAction(id: a.id, title: a.title),
-        ],
-      ),
-    );
+    try {
+      await _host.showNotification(
+        buildNativeContent(
+          messageId: id,
+          title: n.title,
+          body: n.body,
+          channelId: channelId,
+          data: n.data,
+          imageUrl: n.imageUrl,
+          groupKey: n.groupKey,
+          actions: [
+            for (final a in n.actions)
+              NotificationAction(id: a.id, title: a.title),
+          ],
+        ),
+      );
+    } catch (e) {
+      _emit(PushEventType.displayFailed, id, detail: '$e');
+      rethrow;
+    }
+    _emit(PushEventType.displayed, id);
+    unawaited(_drainEvents());
     return id;
   }
 
+  /// Removes the notification with message [id] (the id given to [show], or
+  /// the FCM message id of one the plugin posted). Does nothing if it is not
+  /// showing. When it was the last of a group, the group summary goes too.
+  Future<void> cancel(String id) => _host.cancelNotification(stableLocalId(id));
+
+  /// Removes the notifications posted by this plugin with [groupKey], and
+  /// their group summary. On iOS the thread identifier is the group key, or
+  /// the channel id when none was given.
+  Future<void> cancelGroup(String groupKey) => _host.cancelGroup(groupKey);
+
+  /// Removes every notification of this app that is still showing, including
+  /// ones shown by the FCM SDK or other plugins.
+  Future<void> cancelAll() => _host.cancelAll();
+
+  /// The notifications posted by this plugin that are showing now.
+  Future<List<PushMessage>> getActive() async {
+    final payloads = await _host.getActivePayloads();
+    return [for (final p in payloads) _fromPayload(p, _liveTapState())];
+  }
+
+  /// The notification permission, without asking the user. On Android this is
+  /// `granted` or `denied` (the system does not say whether the user was asked
+  /// yet), on iOS also `provisional` and `notDetermined`.
+  Future<PushPermissionStatus> getPermissionStatus() async {
+    if (isIOS) {
+      final s = await _messaging.getNotificationSettings();
+      return _permissionFrom(s.authorizationStatus);
+    }
+    return await _host.areNotificationsEnabled()
+        ? PushPermissionStatus.granted
+        : PushPermissionStatus.denied;
+  }
+
+  /// Opens the system notification settings of this app (of the Android
+  /// channel [channelId] when given). Use it when [getPermissionStatus] is
+  /// `denied`, where asking again does nothing.
+  Future<void> openNotificationSettings({String? channelId}) =>
+      _host.openNotificationSettings(channelId);
+
+  /// Whether the user turned the Android channel [id] off, so its
+  /// notifications never show. Always `false` on iOS.
+  Future<bool> isChannelBlocked(String id) => _host.isChannelBlocked(id);
+
+  /// Delivery diagnostics for analytics or logging: [PushEventType] shows what
+  /// happened to each message. Events raised in the background isolate or by
+  /// native code are kept (200 at most) until this stream has a listener or
+  /// the app resumes, then delivered.
+  Stream<PushEvent> get onEvent => _events.stream;
+
+  late final StreamController<PushEvent> _events =
+      StreamController<PushEvent>.broadcast(
+        onListen: () => unawaited(_drainEvents()),
+      );
+
+  void _emit(PushEventType type, String? messageId, {String? detail}) {
+    if (!_events.hasListener) return;
+    _events.add(
+      PushEvent(
+        type: type,
+        messageId: messageId,
+        detail: detail,
+        time: DateTime.now(),
+      ),
+    );
+  }
+
+  /// Delivers the natively logged events, but only while someone listens:
+  /// until then they stay in the bounded native log.
+  Future<void> _drainEvents() async {
+    if (!_events.hasListener) return;
+    try {
+      for (final msg in await _host.takeEvents()) {
+        final e = eventFromMsg(msg);
+        if (e != null && _events.hasListener) _events.add(e);
+      }
+    } catch (e) {
+      debugPrint('fl_push_notifications: reading events failed: $e');
+    }
+  }
+
   /// Notifications posted by this plugin that the user dismissed (swiped
-  /// away), while the app process was running. Dismissals that happen while
-  /// the app is not running are not reported.
+  /// away). Dismissals that happened while the app was not running are
+  /// reported once, to the first listener (with `appState` terminated).
   Stream<PushMessage> get onDismiss => _dismissed.stream;
 
-  final StreamController<PushMessage> _dismissed =
-      StreamController<PushMessage>.broadcast();
+  late final StreamController<PushMessage> _dismissed =
+      StreamController<PushMessage>.broadcast(onListen: _releaseDismissals);
+
+  /// Replayed dismissals waiting for the first [onDismiss] listener.
+  final List<PushMessage> _heldDismissals = [];
+
+  void _releaseDismissals() {
+    if (_heldDismissals.isEmpty) return;
+    final items = [..._heldDismissals];
+    _heldDismissals.clear();
+    scheduleMicrotask(() => items.forEach(_dismissed.add));
+  }
+
+  /// Emits, on [onDismiss], the dismissals that happened while the app was not
+  /// running. They are held until the stream has a listener, so none is lost
+  /// to a listener that attaches after `init`.
+  Future<void> _replayDismissals() async {
+    try {
+      final pending = await _host.takePendingDismissals();
+      for (final payload in pending) {
+        _heldDismissals.add(_fromPayload(payload, PushAppState.terminated));
+      }
+      if (_dismissed.hasListener) _releaseDismissals();
+    } catch (e) {
+      debugPrint('fl_push_notifications: replaying dismissals failed: $e');
+    }
+  }
 
   void _onNativeDismiss(String payload) =>
       _dismissed.add(_fromPayload(payload, _liveTapState()));
@@ -708,26 +843,67 @@ class PushNotifications {
     if (id != null) {
       if (_displayed.contains(id)) {
         debugPrint('fl_push_notifications: duplicate message $id ignored');
+        _emit(PushEventType.duplicate, id);
         return;
       }
       _displayed.add(id);
       while (_displayed.length > _displayedCapacity) {
         _displayed.remove(_displayed.first);
       }
+      // Recorded natively too, so a redelivery after the process restarted (or
+      // one the background handler already handled) is still recognized.
+      if (!await _claimNative(id)) {
+        debugPrint('fl_push_notifications: duplicate message $id ignored');
+        _emit(PushEventType.duplicate, id);
+        return;
+      }
+    }
+    final retract = retractTarget(rm, _cancelKey);
+    if (retract != null) {
+      try {
+        await _host.cancelNotification(stableLocalId(retract));
+        _emit(PushEventType.retracted, id, detail: retract);
+      } catch (e) {
+        debugPrint('fl_push_notifications: retract of $retract failed: $e');
+      }
+      return;
     }
     final m = await _withLocalizedText(
       _fromRemote(rm, PushAppState.foreground),
       rm.notification,
     );
+    _emit(PushEventType.received, m.id);
     // Emitted first: the display may wait on an image download (~10 s).
     _foreground.add(m);
     if (!_showForeground || (m.title == null && m.body == null)) return;
-    if (!isIOS) return _displayForeground(m);
+    if (!isIOS) {
+      await _displayForeground(
+        m,
+        color: parseNotificationColor(rm.notification?.android?.color),
+      );
+      // The native side may have noted an image fallback while showing it.
+      unawaited(_drainEvents());
+      return;
+    }
     // iOS: a message with a `notification` block is presented by the OS
     // (setForegroundPresentation; an image only if the Notification Service
     // Extension ran), so it is not shown again here. A data-only message gets
     // no OS presentation, so the plugin posts it natively.
-    if (rm.notification == null) await _displayNativeIOS(m);
+    if (rm.notification == null) {
+      await _displayNativeIOS(m);
+      unawaited(_drainEvents());
+    }
+  }
+
+  /// False when the native store has seen [id] before; true when it has not or
+  /// cannot be reached (the in-memory set then is the only guard).
+  Future<bool> _claimNative(String id) async {
+    try {
+      return await _host.claimMessageId(id);
+    } catch (e) {
+      debugPrint('fl_push_notifications: claimMessageId failed: $e');
+      return true;
+    }
   }
 
   Future<void> _displayNativeIOS(PushMessage m) async {
@@ -742,37 +918,44 @@ class PushNotifications {
           imageUrl: m.imageUrl,
         ),
       );
+      _emit(PushEventType.displayed, m.id);
     } catch (e) {
       debugPrint('fl_push_notifications: foreground show failed: $e');
+      _emit(PushEventType.displayFailed, m.id, detail: '$e');
     }
   }
 
-  Future<void> _displayForeground(PushMessage m) async {
-    final image = m.imageUrl;
-    if (image != null && image.isNotEmpty) {
-      // Native BigPicture. Image failure must never lose the notification.
-      try {
-        await _host.showNotification(
-          buildNativeContent(
-            messageId: m.id,
-            title: m.title,
-            body: m.body,
-            channelId: m.channelId,
-            data: m.data,
-            imageUrl: image,
-          ),
-        );
-        return;
-      } catch (e) {
-        debugPrint(
-          'fl_push_notifications: native image show failed, text-only: $e',
-        );
-      }
+  /// Android foreground display. The native path is the only one with the
+  /// plugin's small icon, groups, buttons and dismiss callback, so every
+  /// message goes through it; `flutter_local_notifications` is only the
+  /// fallback when the native call fails, so a notification is never lost.
+  Future<void> _displayForeground(PushMessage m, {int? color}) async {
+    try {
+      await _host.showNotification(
+        buildNativeContent(
+          messageId: m.id,
+          title: m.title,
+          body: m.body,
+          channelId: m.channelId,
+          data: m.data,
+          imageUrl: m.imageUrl,
+          color: color,
+        ),
+      );
+      _emit(PushEventType.displayed, m.id);
+      return;
+    } catch (e) {
+      debugPrint(
+        'fl_push_notifications: native show failed, using the local '
+        'notification fallback: $e',
+      );
     }
     try {
       await _local.show(m, id: stableLocalId(m.id));
+      _emit(PushEventType.displayed, m.id, detail: 'local fallback');
     } catch (e) {
       debugPrint('fl_push_notifications: foreground show failed: $e');
+      _emit(PushEventType.displayFailed, m.id, detail: '$e');
     }
   }
 

@@ -1,3 +1,45 @@
+## 0.3.0 (unreleased)
+
+* Fix: a message id is now remembered natively (last 100 ids, 24 hours,
+  shared by every engine and surviving process restarts). A push redelivered
+  after the app was killed is no longer shown twice, and a duplicate no longer
+  increments the badge (before, duplicates did). The user's background hook
+  still runs for a duplicate. Pigeon: `PushHostApi` gains `claimMessageId` and
+  `releaseMessageId`.
+* Fix: badge increments are atomic across the main and background engines on
+  Android and iOS (they could lose counts).
+* Images are no longer cached. Each download uses its own temp file that is
+  deleted right after the notification is posted (leftovers are swept after an
+  hour). This stops the unbounded Android image cache and drops the iOS
+  50-file / 7-day cache.
+* New: `init(imageFirst: false)` posts a notification's text immediately and
+  replaces it with the picture version when the image arrives, without
+  sounding again; the default (`true`) keeps waiting for the image. Pigeon:
+  `BackgroundConfigMsg` gains `imageFirst`.
+* Android foreground notifications now always go through the plugin's native
+  path (plugin small icon, groups, buttons, dismiss callback, and the FCM
+  `notification.android.color` accent). `flutter_local_notifications` is only
+  the fallback when the native call fails.
+* `onDismiss` now also reports notifications that were dismissed while the app
+  was not running: they are queued natively (50 at most) and delivered once to
+  the first listener after `init`, with `appState` terminated. Pigeon:
+  `takePendingDismissals`.
+* Fix (iOS): the Notification Service Extension could still be holding the
+  downloaded image file when its content handler ran.
+* New: `cancel(id)`, `cancelGroup(key)`, `cancelAll()` and `getActive()` to
+  remove and inspect notifications. Pigeon: `cancelNotification`,
+  `cancelGroup`, `cancelAll`, `getActivePayloads`.
+* New: remote retract. `init(cancelKey: ...)` makes a data-only push carrying
+  that key cancel the notification with that message id. Opt-in: the default is
+  `null` (the plan proposed `'cancel_id'`, which would reinterpret existing
+  payloads). Pigeon: `BackgroundConfigMsg.cancelKey`.
+* New: `getPermissionStatus()`, `openNotificationSettings({channelId})` and
+  `isChannelBlocked(id)`. Pigeon: `areNotificationsEnabled`, `isChannelBlocked`,
+  `openNotificationSettings`.
+* New: `onEvent` diagnostics stream (`PushEvent`, `PushEventType`). Background
+  events go through a bounded native log (200). Pigeon: `PushEventMsg`,
+  `recordEvents`, `takeEvents`.
+
 ## 0.2.0
 
 * New: `PushNotifications.show(PushNotification)` posts a notification from app

@@ -45,6 +45,13 @@ final class NotificationBuilderTests: XCTestCase {
     XCTAssertEqual(c.threadIdentifier, "news")
   }
 
+  func testSilentSpecHasNoSound() {
+    XCTAssertNotNil(NotificationBuilder.build(spec()).sound)
+    var quiet = spec()
+    quiet.silent = true
+    XCTAssertNil(NotificationBuilder.build(quiet).sound)
+  }
+
   func testNoBadgeLeavesBadgeUnset() {
     XCTAssertNil(NotificationBuilder.build(spec()).badge)
   }

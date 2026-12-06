@@ -26,6 +26,9 @@ interface ChannelStore {
     fun upsert(spec: ChannelSpec)
 
     fun delete(id: String)
+
+    /** True when the user turned the channel off (importance none). */
+    fun isBlocked(id: String): Boolean
 }
 
 /** Channel rules: idempotent create, the default channel is undeletable. */
@@ -55,6 +58,8 @@ class ChannelManager(
     }
 
     fun exists(id: String) = store.exists(id)
+
+    fun isBlocked(id: String) = store.isBlocked(id)
 
     companion object {
         private const val IMPORTANCE_DEFAULT = 3
@@ -91,4 +96,8 @@ class SystemChannelStore(context: Context) : ChannelStore {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         nm.deleteNotificationChannel(id)
     }
+
+    override fun isBlocked(id: String): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            nm.getNotificationChannel(id)?.importance == NotificationManager.IMPORTANCE_NONE
 }

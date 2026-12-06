@@ -94,7 +94,8 @@ Future<void> main() async {
 channel named "General" is created), `channelKey` (`'channel_id'`),
 `showForegroundNotifications` (`true`), `onBackgroundMessage`, `badge`
 (`BadgeConfig`), `imageKey` (`'image'`), `titleKey` (`'title'`), `bodyKey`
-(`'body'`), `imageHttpsOnly` (`true`). Calling `init` again returns the first
+(`'body'`), `imageHttpsOnly` (`true`), `imageFirst` (`true`, see
+[Images](#images)). Calling `init` again returns the first
 call's result; a failed `init` can be retried. `autoRegister` (`true`) also
 registers for the Firebase Installation ID, see
 [Installation ID (FID) and FCM token](#installation-id-fid-and-fcm-token).
@@ -123,6 +124,9 @@ source and in any app state, goes through it. `PushMessage` has `id`, `title`,
 - An exception thrown by the decision maker is caught and logged; it does not
   block later taps.
 - A repeated message id is delivered once (the dropped duplicate is logged).
+  The ids of the last 100 messages (24 hours) are also kept natively, so a
+  push redelivered after the app process was killed is not shown or counted
+  in the badge again.
 - `appState` of a tap is captured where the tap is received, not when Dart
   gets it: launch taps are `terminated`; a tap on a notification posted by the
   plugin natively is `foreground` if the app was active when the OS reported
@@ -278,10 +282,54 @@ The Notification Service Extension is always https-only with the same limits.
 
 On iOS the downloaded bytes must be a JPEG, PNG or GIF, detected from the file
 content (the `Content-Type` and URL path are not trusted; an HTML page served
-with an image type is rejected). Images are cached in the temp directory, at
-most 50 files (least recently used dropped first), each kept for up to 7 days
-after its last use. On Android the collapsed view uses a
+with an image type is rejected). Images are not cached: each download goes to
+its own temp file, which is deleted as soon as the notification is posted
+(leftovers of a crash are swept after an hour). On Android the collapsed view uses a
 small thumbnail as the large icon, and the expanded view shows the picture once.
+
+By default a notification with an image waits for the download (up to 10 s).
+With `init(imageFirst: false)` its text is posted at once and the same
+notification is then replaced by the version with the picture, without
+sounding again; if the image cannot be fetched the text notification stays.
+This applies to notifications the plugin posts itself (data-only messages and
+`show()`); a notification message that the OS shows relies on the iOS
+extension or the FCM SDK as before.
+
+## Cancel, inspect and retract
+
+```dart
+await push.cancel(messageId);          // one notification
+await push.cancelGroup('chat');        // a group (and its summary)
+await push.cancelAll();                // everything this app shows
+final active = await push.getActive(); // List<PushMessage> posted by the plugin
+```
+
+**Remote retract.** Opt in with `init(cancelKey: 'cancel_id')`. A data-only push
+that carries that key cancels the notification whose message id equals its
+value. Nothing is displayed, the duplicate/badge logic is skipped, and your
+background hook still runs:
+
+```json
+{ "data": { "cancel_id": "<messageId of the notification to remove>" } }
+```
+
+The default is `null` (off), so existing payloads are never reinterpreted.
+
+## Permission and channel state
+
+```dart
+final status = await push.getPermissionStatus(); // never prompts
+await push.openNotificationSettings();           // app settings
+await push.openNotificationSettings(channelId: 'chat'); // Android 8+ channel page
+final blocked = await push.isChannelBlocked('chat');    // Android: importance none
+```
+
+## Diagnostics
+
+`push.onEvent` emits a `PushEvent` (`received`, `displayed`, `duplicate`,
+`retracted`, `imageFallback`, `displayFailed`) with the message id and detail.
+Events raised in the background isolate are kept in a bounded native log (200)
+and delivered once a listener subscribes.
 
 ## Guarantees
 

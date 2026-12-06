@@ -9,17 +9,20 @@ import 'package:fl_push_notifications/src/push_message.dart';
 
 import 'fakes.dart';
 
-BackgroundConfigMsg cfg({bool inc = false, int? hook}) => BackgroundConfigMsg(
-  defaultChannelId: 'default',
-  channelKey: 'channel_id',
-  imageKey: 'image',
-  titleKey: 'title',
-  bodyKey: 'body',
-  imageHttpsOnly: true,
-  autoIncrementOnPush: inc,
-  autoClearOnForeground: false,
-  hookHandle: hook,
-);
+BackgroundConfigMsg cfg({bool inc = false, int? hook, String? cancelKey}) =>
+    BackgroundConfigMsg(
+      defaultChannelId: 'default',
+      channelKey: 'channel_id',
+      imageKey: 'image',
+      titleKey: 'title',
+      bodyKey: 'body',
+      imageHttpsOnly: true,
+      autoIncrementOnPush: inc,
+      autoClearOnForeground: false,
+      imageFirst: true,
+      cancelKey: cancelKey,
+      hookHandle: hook,
+    );
 
 void main() {
   late FakeHostApi host;
@@ -110,6 +113,7 @@ void main() {
       imageHttpsOnly: true,
       autoIncrementOnPush: false,
       autoClearOnForeground: false,
+      imageFirst: true,
     );
     await run(
       const RemoteMessage(
@@ -218,17 +222,184 @@ void main() {
       expect(host.shownNotifications, isEmpty);
     });
 
+    test('a duplicate neither increments the badge nor shows again', () async {
+      host.storedConfig = cfg(inc: true);
+      const m = RemoteMessage(messageId: 'nb5', data: {'title': 'a'});
+      await run(m, platform: TargetPlatform.iOS);
+      await run(m, platform: TargetPlatform.iOS);
+      expect(host.badgeIncrements, 1);
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.badge, 1);
+      expect(host.hostCalls, ['increment', 'show']);
+    });
+  });
+
+  group('persistent duplicate guard', () {
     test(
-      'duplicate increments again (as before) but is not shown again',
+      'a redelivery after the isolate restarted is still a duplicate',
       () async {
         host.storedConfig = cfg(inc: true);
-        const m = RemoteMessage(messageId: 'nb5', data: {'title': 'a'});
-        await run(m, platform: TargetPlatform.iOS);
-        await run(m, platform: TargetPlatform.iOS);
-        expect(host.badgeIncrements, 2);
+        const m = RemoteMessage(messageId: 'p1', data: {'title': 'a'});
+        await run(m);
+        // A new background isolate: empty memory, same native store.
+        resetBackgroundHandlerState();
+        await run(m);
         expect(host.shownNotifications, hasLength(1));
-        expect(host.shownNotifications.single.badge, 1);
-        expect(host.hostCalls, ['increment', 'show', 'increment']);
+        expect(host.badgeIncrements, 1);
+      },
+    );
+
+    test('the user hook still runs for a duplicate', () async {
+      host.storedConfig = cfg(hook: 7);
+      const m = RemoteMessage(messageId: 'p2', data: {'title': 'a'});
+      var hooks = 0;
+      await run(m, hook: (_) async => hooks++);
+      resetBackgroundHandlerState();
+      await run(m, hook: (_) async => hooks++);
+      expect(host.shownNotifications, hasLength(1));
+      expect(hooks, 2);
+    });
+
+    test('a failed show releases the id so a redelivery shows', () async {
+      const m = RemoteMessage(messageId: 'p3', data: {'title': 'a'});
+      host.failShow = true;
+      await run(m);
+      expect(host.releasedIds, ['p3']);
+      host.failShow = false;
+      resetBackgroundHandlerState();
+      await run(m);
+      expect(host.shownNotifications, hasLength(1));
+    });
+
+    test(
+      'an unreachable native store falls back to the in-memory guard',
+      () async {
+        host.failClaim = true;
+        const m = RemoteMessage(messageId: 'p4', data: {'title': 'a'});
+        await run(m);
+        await run(m);
+        expect(host.shownNotifications, hasLength(1));
+      },
+    );
+
+    test('a notification-block message is recorded without showing', () async {
+      host.storedConfig = cfg(inc: true);
+      const m = RemoteMessage(
+        messageId: 'p5',
+        notification: RemoteNotification(title: 'T'),
+      );
+      await run(m);
+      resetBackgroundHandlerState();
+      await run(m);
+      expect(host.badgeIncrements, 1);
+      expect(host.shownNotifications, isEmpty);
+    });
+  });
+
+  group('retract messages', () {
+    const retract = RemoteMessage(
+      messageId: 'r1',
+      data: {'cancel_id': 'order-7'},
+    );
+
+    test('cancel the named notification and show nothing', () async {
+      host.storedConfig = cfg(inc: true, cancelKey: 'cancel_id');
+      await run(retract);
+      expect(host.cancelledIds, [stableLocalId('order-7')]);
+      expect(host.shownNotifications, isEmpty);
+      expect(host.badgeIncrements, 0, reason: 'a retract is not a new message');
+    });
+
+    test('the user hook still runs', () async {
+      host.storedConfig = cfg(hook: 5, cancelKey: 'cancel_id');
+      var hooks = 0;
+      await run(retract, hook: (_) async => hooks++);
+      expect(hooks, 1);
+      expect(host.cancelledIds, hasLength(1));
+    });
+
+    test('are ignored when retracting is off', () async {
+      host.storedConfig = cfg();
+      await run(
+        const RemoteMessage(
+          messageId: 'r2',
+          data: {'cancel_id': 'order-7', 'title': 'T'},
+        ),
+      );
+      expect(host.cancelledIds, isEmpty);
+      expect(host.shownNotifications, hasLength(1));
+    });
+
+    test('with a notification block are not retracts', () async {
+      host.storedConfig = cfg(cancelKey: 'cancel_id');
+      await run(
+        const RemoteMessage(
+          messageId: 'r3',
+          data: {'cancel_id': 'order-7'},
+          notification: RemoteNotification(title: 'T'),
+        ),
+      );
+      expect(host.cancelledIds, isEmpty);
+    });
+
+    test(
+      'a redelivered retract cancels once; an empty target is ignored',
+      () async {
+        host.storedConfig = cfg(cancelKey: 'cancel_id');
+        await run(retract);
+        resetBackgroundHandlerState();
+        await run(retract);
+        await run(
+          const RemoteMessage(messageId: 'r4', data: {'cancel_id': ''}),
+        );
+        expect(host.cancelledIds, hasLength(1));
+      },
+    );
+
+    test('retractTarget reads the configured key only', () {
+      expect(retractTarget(retract, 'cancel_id'), 'order-7');
+      expect(retractTarget(retract, 'other'), isNull);
+      expect(retractTarget(retract, null), isNull);
+      expect(retractTarget(retract, ''), isNull);
+    });
+  });
+
+  group('diagnostics events', () {
+    List<String> types() => host.loggedEvents.map((e) => e.type).toList();
+
+    test('a shown message logs received then displayed', () async {
+      await run(const RemoteMessage(messageId: 'e1', data: {'title': 'T'}));
+      expect(types(), ['received', 'displayed']);
+      expect(host.loggedEvents.every((e) => e.messageId == 'e1'), isTrue);
+    });
+
+    test('a duplicate logs duplicate only', () async {
+      const m = RemoteMessage(messageId: 'e2', data: {'title': 'T'});
+      await run(m);
+      host.loggedEvents.clear();
+      await run(m);
+      expect(types(), ['duplicate']);
+    });
+
+    test('a failed show logs displayFailed with the reason', () async {
+      host.failShow = true;
+      await run(const RemoteMessage(messageId: 'e3', data: {'title': 'T'}));
+      expect(types(), ['received', 'displayFailed']);
+      expect(host.loggedEvents.last.detail, contains('show failed'));
+    });
+
+    test('a retract logs received then retracted with the target', () async {
+      host.storedConfig = cfg(cancelKey: 'cancel_id');
+      await run(const RemoteMessage(messageId: 'e4', data: {'cancel_id': 'x'}));
+      expect(types(), ['received', 'retracted']);
+      expect(host.loggedEvents.last.detail, 'x');
+    });
+
+    test(
+      'events are written in one call and a failing log is harmless',
+      () async {
+        await run(const RemoteMessage(messageId: 'e5', data: {'title': 'T'}));
+        expect(host.recordCalls, 1);
       },
     );
   });

@@ -11,7 +11,7 @@ final class ImageDownloaderTests: XCTestCase {
     StubURLProtocol.reset()
     dir = FileManager.default.temporaryDirectory
       .appendingPathComponent("pn-tests-\(UUID().uuidString)", isDirectory: true)
-    downloader = ImageDownloader(cacheDirectory: dir, configuration: StubURLProtocol.configuration())
+    downloader = ImageDownloader(directory: dir, configuration: StubURLProtocol.configuration())
   }
 
   override func tearDown() {
@@ -101,7 +101,7 @@ final class ImageDownloaderTests: XCTestCase {
     XCTAssertNotNil(r)
   }
 
-  func testSuccessWritesCachedFileWithExtensionFromSignature() async throws {
+  func testSuccessWritesFileWithExtensionFromSignature() async throws {
     StubURLProtocol.set("https://img.test/pic", .respond(status: 200, headers: ["Content-Type": "image/jpeg; charset=binary"], chunks: [tinyPNG]))
     let rOpt = await get("https://img.test/pic")
     let r = try XCTUnwrap(rOpt)
@@ -110,11 +110,15 @@ final class ImageDownloaderTests: XCTestCase {
     XCTAssertEqual(r.deletingLastPathComponent().standardizedFileURL.path, dir.standardizedFileURL.path)
     XCTAssertEqual(try Data(contentsOf: r), tinyPNG)
 
-    // Second call is served from the cache without a request.
+    // No cache: the same url is fetched again into a file of its own, so
+    // deleting one result never breaks another.
     let before = StubURLProtocol.requested.count
-    let again = await get("https://img.test/pic")
-    XCTAssertEqual(again, r)
-    XCTAssertEqual(StubURLProtocol.requested.count, before)
+    let againOpt = await get("https://img.test/pic")
+    let again = try XCTUnwrap(againOpt)
+    XCTAssertNotEqual(again, r)
+    XCTAssertEqual(StubURLProtocol.requested.count, before + 1)
+    try FileManager.default.removeItem(at: r)
+    XCTAssertEqual(try Data(contentsOf: again), tinyPNG)
   }
 
   func testExtensionFromUrlWhenMimeUnknown() async throws {
@@ -143,29 +147,19 @@ final class ImageDownloaderTests: XCTestCase {
     XCTAssertNil(r)
   }
 
-  func testCacheKeyedByUrlHash() async throws {
-    StubURLProtocol.set("https://img.test/1.png", .respond(status: 200, headers: ["Content-Type": "image/png"], chunks: [tinyPNG]))
-    StubURLProtocol.set("https://img.test/2.png", .respond(status: 200, headers: ["Content-Type": "image/png"], chunks: [tinyPNG]))
-    let aOpt = await get("https://img.test/1.png")
-    let a = try XCTUnwrap(aOpt)
-    let bOpt = await get("https://img.test/2.png")
-    let b = try XCTUnwrap(bOpt)
-    XCTAssertNotEqual(a, b)
-  }
-
   // MARK: - Content sniffing
 
   private func files() -> [String] {
     ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
   }
 
-  func testHtmlBodyWithImageMimeAndUrlReturnsNilAndCachesNothing() async {
+  func testHtmlBodyWithImageMimeAndUrlReturnsNilAndSavesNothing() async {
     StubURLProtocol.set(
       "https://img.test/photo.jpg",
       .respond(status: 200, headers: ["Content-Type": "image/jpeg"], chunks: [Data("<!doctype html><html></html>".utf8)]))
     let r = await get("https://img.test/photo.jpg")
     XCTAssertNil(r)
-    XCTAssertTrue(files().isEmpty, "nothing cached: \(files())")
+    XCTAssertTrue(files().isEmpty, "nothing saved: \(files())")
   }
 
   func testUnsupportedImageTypeIsRejected() async {
@@ -189,34 +183,7 @@ final class ImageDownloaderTests: XCTestCase {
     XCTAssertNil(ImageDownloader.imageType(of: Data()))
   }
 
-  // MARK: - Cache hit validation
-
-  func testCachedFileOverCurrentMaxBytesIsAMissAndDeleted() async throws {
-    var big = tinyPNG
-    big.append(Data(count: 500))
-    StubURLProtocol.set("https://img.test/big.png", .respond(status: 200, headers: ["Content-Type": "image/png"], chunks: [big]))
-    let firstOpt = await get("https://img.test/big.png", maxBytes: 1024)
-    let first = try XCTUnwrap(firstOpt)
-    let before = StubURLProtocol.requested.count
-    let again = await get("https://img.test/big.png", maxBytes: 100)
-    XCTAssertNil(again, "the refetch is over the new cap too")
-    XCTAssertEqual(StubURLProtocol.requested.count, before + 1, "stale oversize hit must not be served")
-    XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
-  }
-
-  func testCachedNonImageFileFromOlderVersionIsAMiss() async throws {
-    let url = "https://img.test/old.jpg"
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let stale = dir.appendingPathComponent("push_notifications_img_\(ImageDownloader.sha256(url)).jpg")
-    try Data("<html>login</html>".utf8).write(to: stale)
-    StubURLProtocol.set(url, .respond(status: 200, headers: ["Content-Type": "image/jpeg"], chunks: [tinyPNG]))
-    let rOpt = await get(url)
-    let r = try XCTUnwrap(rOpt)
-    XCTAssertEqual(r.pathExtension, "png")
-    XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
-  }
-
-  // MARK: - Pruning
+  // MARK: - Stale sweep
 
   private func makeFile(_ name: String, age: TimeInterval, now: Date) throws -> URL {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -226,63 +193,27 @@ final class ImageDownloaderTests: XCTestCase {
     return u
   }
 
-  func testPruneDropsFilesOlderThanMaxAgeButNeverTheKeptFile() throws {
+  func testSweepDeletesOnlyStaleFilesOfThisDownloader() throws {
     let now = Date()
-    let day: TimeInterval = 24 * 3600
-    let old = try makeFile("push_notifications_img_old.png", age: 8 * day, now: now)
-    let fresh = try makeFile("push_notifications_img_fresh.png", age: 1 * day, now: now)
-    let keptOld = try makeFile("push_notifications_img_kept.png", age: 30 * day, now: now)
-    ImageDownloader.pruneCache(directory: dir, keeping: keptOld, now: now)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    let stale = try makeFile("push_notifications_img_old.png", age: 2 * 3600, now: now)
+    let fresh = try makeFile("push_notifications_img_fresh.png", age: 60, now: now)
+    let other = try makeFile("unrelated.png", age: 30 * 24 * 3600, now: now)
+    ImageDownloader.sweepStale(directory: dir, now: now)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
     XCTAssertTrue(FileManager.default.fileExists(atPath: fresh.path))
-    XCTAssertTrue(FileManager.default.fileExists(atPath: keptOld.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: other.path))
   }
 
-  func testPruneKeepsAtMostMaxFilesNewestFirst() throws {
-    let now = Date()
-    var made: [URL] = []
-    for i in 0..<55 {
-      made.append(try makeFile("push_notifications_img_\(i).png", age: TimeInterval(i * 60), now: now))
-    }
-    // The oldest file is the one just written: it must survive.
-    let kept = made[54]
-    ImageDownloader.pruneCache(directory: dir, keeping: kept, now: now)
-    XCTAssertEqual(files().count, 50)
-    XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
-    for i in 0..<49 { XCTAssertTrue(FileManager.default.fileExists(atPath: made[i].path), "\(i)") }
-    for i in 49..<54 { XCTAssertFalse(FileManager.default.fileExists(atPath: made[i].path), "\(i)") }
+  func testSweepOnMissingDirectoryDoesNotThrow() {
+    ImageDownloader.sweepStale(directory: dir.appendingPathComponent("nope"), now: Date())
   }
 
-  func testPruneOnMissingDirectoryDoesNotThrow() {
-    ImageDownloader.pruneCache(directory: dir.appendingPathComponent("nope"), keeping: nil, now: Date())
-  }
-
-  func testDownloadPrunesExpiredFiles() async throws {
-    let old = try makeFile("push_notifications_img_expired.png", age: 8 * 24 * 3600, now: Date())
+  func testDownloadSweepsStaleFiles() async throws {
+    let old = try makeFile("push_notifications_img_expired.png", age: 2 * 3600, now: Date())
     StubURLProtocol.set("https://img.test/new.png", .respond(status: 200, headers: ["Content-Type": "image/png"], chunks: [tinyPNG]))
     let rOpt = await get("https://img.test/new.png")
     let r = try XCTUnwrap(rOpt)
     XCTAssertTrue(FileManager.default.fileExists(atPath: r.path))
     XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
-  }
-
-  func testCacheHitRefreshesModificationDateSoPruningIsLRU() async throws {
-    StubURLProtocol.set("https://img.test/hot.png", .respond(status: 200, headers: ["Content-Type": "image/png"], chunks: [tinyPNG]))
-    let firstOpt = await get("https://img.test/hot.png")
-    let hot = try XCTUnwrap(firstOpt)
-    let now = Date()
-    try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-2 * 24 * 3600)], ofItemAtPath: hot.path)
-    let hitOpt = await get("https://img.test/hot.png")
-    XCTAssertEqual(hitOpt, hot)
-    let mtime = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: hot.path)[.modificationDate] as? Date)
-    XCTAssertLessThan(abs(mtime.timeIntervalSinceNow), 60, "hit refreshed the mtime")
-
-    // Newer-than-before files exist; the recently used one survives a prune.
-    let a = try makeFile("push_notifications_img_a.png", age: 3600, now: now)
-    let b = try makeFile("push_notifications_img_b.png", age: 7200, now: now)
-    ImageDownloader.pruneCache(directory: dir, keeping: nil, now: now, maxFiles: 2)
-    XCTAssertTrue(FileManager.default.fileExists(atPath: hot.path))
-    XCTAssertTrue(FileManager.default.fileExists(atPath: a.path))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: b.path))
   }
 }

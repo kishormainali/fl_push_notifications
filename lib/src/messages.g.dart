@@ -365,6 +365,8 @@ class BackgroundConfigMsg {
     required this.imageHttpsOnly,
     required this.autoIncrementOnPush,
     required this.autoClearOnForeground,
+    this.cancelKey,
+    required this.imageFirst,
     this.hookHandle,
   });
 
@@ -384,6 +386,14 @@ class BackgroundConfigMsg {
 
   bool autoClearOnForeground;
 
+  /// Data key whose value is the message id of a notification to remove (a
+  /// data-only "retract" push); null disables retracting.
+  String? cancelKey;
+
+  /// When true the notification waits for its image; when false the text is
+  /// posted at once and the same notification is updated with the image.
+  bool imageFirst;
+
   int? hookHandle;
 
   List<Object?> _toList() {
@@ -396,6 +406,8 @@ class BackgroundConfigMsg {
       imageHttpsOnly,
       autoIncrementOnPush,
       autoClearOnForeground,
+      cancelKey,
+      imageFirst,
       hookHandle,
     ];
   }
@@ -415,7 +427,9 @@ class BackgroundConfigMsg {
       imageHttpsOnly: result[5]! as bool,
       autoIncrementOnPush: result[6]! as bool,
       autoClearOnForeground: result[7]! as bool,
-      hookHandle: result[8] as int?,
+      cancelKey: result[8] as String?,
+      imageFirst: result[9]! as bool,
+      hookHandle: result[10] as int?,
     );
   }
 
@@ -436,6 +450,8 @@ class BackgroundConfigMsg {
         _deepEquals(imageHttpsOnly, other.imageHttpsOnly) &&
         _deepEquals(autoIncrementOnPush, other.autoIncrementOnPush) &&
         _deepEquals(autoClearOnForeground, other.autoClearOnForeground) &&
+        _deepEquals(cancelKey, other.cancelKey) &&
+        _deepEquals(imageFirst, other.imageFirst) &&
         _deepEquals(hookHandle, other.hookHandle);
   }
 
@@ -445,7 +461,68 @@ class BackgroundConfigMsg {
 
   @override
   String toString() {
-    return 'BackgroundConfigMsg(defaultChannelId: $defaultChannelId, channelKey: $channelKey, imageKey: $imageKey, titleKey: $titleKey, bodyKey: $bodyKey, imageHttpsOnly: $imageHttpsOnly, autoIncrementOnPush: $autoIncrementOnPush, autoClearOnForeground: $autoClearOnForeground, hookHandle: $hookHandle)';
+    return 'BackgroundConfigMsg(defaultChannelId: $defaultChannelId, channelKey: $channelKey, imageKey: $imageKey, titleKey: $titleKey, bodyKey: $bodyKey, imageHttpsOnly: $imageHttpsOnly, autoIncrementOnPush: $autoIncrementOnPush, autoClearOnForeground: $autoClearOnForeground, cancelKey: $cancelKey, imageFirst: $imageFirst, hookHandle: $hookHandle)';
+  }
+}
+
+/// A diagnostics event kept in a bounded native log, so events from the
+/// background isolate or from native code reach the main isolate later.
+class PushEventMsg {
+  PushEventMsg({
+    required this.type,
+    this.messageId,
+    this.detail,
+    required this.atMillis,
+  });
+
+  String type;
+
+  String? messageId;
+
+  String? detail;
+
+  int atMillis;
+
+  List<Object?> _toList() {
+    return <Object?>[type, messageId, detail, atMillis];
+  }
+
+  Object encode() {
+    return _toList();
+  }
+
+  static PushEventMsg decode(Object result) {
+    result as List<Object?>;
+    return PushEventMsg(
+      type: result[0]! as String,
+      messageId: result[1] as String?,
+      detail: result[2] as String?,
+      atMillis: result[3]! as int,
+    );
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  bool operator ==(Object other) {
+    if (other is! PushEventMsg || other.runtimeType != runtimeType) {
+      return false;
+    }
+    if (identical(this, other)) {
+      return true;
+    }
+    return _deepEquals(type, other.type) &&
+        _deepEquals(messageId, other.messageId) &&
+        _deepEquals(detail, other.detail) &&
+        _deepEquals(atMillis, other.atMillis);
+  }
+
+  @override
+  // ignore: avoid_equals_and_hash_code_on_mutable_classes
+  int get hashCode => _deepHash(<Object?>[runtimeType, ..._toList()]);
+
+  @override
+  String toString() {
+    return 'PushEventMsg(type: $type, messageId: $messageId, detail: $detail, atMillis: $atMillis)';
   }
 }
 
@@ -471,6 +548,9 @@ class _PigeonCodec extends StandardMessageCodec {
     } else if (value is BackgroundConfigMsg) {
       buffer.putUint8(133);
       writeValue(buffer, value.encode());
+    } else if (value is PushEventMsg) {
+      buffer.putUint8(134);
+      writeValue(buffer, value.encode());
     } else {
       super.writeValue(buffer, value);
     }
@@ -490,6 +570,8 @@ class _PigeonCodec extends StandardMessageCodec {
         return ChannelConfig.decode(readValue(buffer)!);
       case 133:
         return BackgroundConfigMsg.decode(readValue(buffer)!);
+      case 134:
+        return PushEventMsg.decode(readValue(buffer)!);
       default:
         return super.readValueOfType(type, buffer);
     }
@@ -731,6 +813,248 @@ class PushHostApi {
       isNullValid: true,
     );
     return pigeonVar_replyValue as String?;
+  }
+
+  /// Tap payloads of plugin-posted notifications that were dismissed while no
+  /// Flutter engine was listening (oldest first, at most 50). Returned once.
+  Future<List<String>> takePendingDismissals() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.takePendingDismissals$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
+
+  /// Removes the notification with native id [id] (see `stableLocalId`).
+  Future<void> cancelNotification(int id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelNotification$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Removes the plugin-posted notifications of group [groupKey] and the
+  /// group summary.
+  Future<void> cancelGroup(String groupKey) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelGroup$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[groupKey],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Removes every notification of this app that is still showing.
+  Future<void> cancelAll() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.cancelAll$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Tap payloads of the plugin-posted notifications that are showing now.
+  Future<List<String>> getActivePayloads() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.getActivePayloads$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
+
+  /// Whether the system lets this app post notifications (Android; iOS
+  /// reports true, the status is read from firebase_messaging).
+  Future<bool> areNotificationsEnabled() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.areNotificationsEnabled$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Whether the user turned the Android channel [id] off (importance none).
+  Future<bool> isChannelBlocked(String id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.isChannelBlocked$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Opens the system notification settings, of channel [channelId] when given
+  /// and supported (Android 8+).
+  Future<void> openNotificationSettings(String? channelId) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.openNotificationSettings$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[channelId],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Appends diagnostics events (200 kept, oldest dropped).
+  Future<void> recordEvents(List<PushEventMsg> events) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.recordEvents$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[events],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
+  }
+
+  /// Returns the logged events, oldest first, and empties the log.
+  Future<List<PushEventMsg>> takeEvents() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.takeEvents$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<PushEventMsg>();
+  }
+
+  /// Records [id] as handled. Returns false when it was already recorded
+  /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+  /// Shared by every engine and survives process restarts.
+  Future<bool> claimMessageId(String id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.claimMessageId$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Forgets [id] again, so a redelivery can be handled after a failed show.
+  Future<void> releaseMessageId(String id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.releaseMessageId$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
   }
 
   /// Looks up the app string named [key] (an Android string resource, or an

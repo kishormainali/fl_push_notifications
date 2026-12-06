@@ -109,18 +109,53 @@ class BadgeHandlerTest {
     }
 }
 
+class BadgeConcurrencyTest {
+    @Test
+    fun `concurrent increments from separate handlers all count`() {
+        val store = java.util.concurrent.ConcurrentHashMap<String, Any>().let { m ->
+            object : KeyValueStore {
+                override fun getString(key: String) = m[key] as String?
+                override fun getLong(key: String) = m[key] as Long?
+                override fun getBoolean(key: String) = m[key] as Boolean?
+                override fun putAll(values: Map<String, Any?>) {
+                    for ((k, v) in values) if (v == null) m.remove(k) else m[k] = v
+                }
+            }
+        }
+        val threads = (1..8).map {
+            Thread {
+                // One handler per "engine", all over the same store.
+                val h = BadgeHandler(store, { null }, BadgeSender { _, _ -> })
+                repeat(50) { h.incrementBadge() }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertEquals(400L, BadgeHandler(store, { null }, BadgeSender { _, _ -> }).storedCount())
+    }
+}
+
 class PushStorageTest {
     @Test
     fun `background config round-trips including null hookHandle`() {
         val store = InMemoryStore()
         val s = PushStorage(store)
         assertNull(s.loadBackgroundConfig())
-        val c = BackgroundConfigMsg("d", "ck", "img", "t", "b", false, true, true, 42L)
+        val c = BackgroundConfigMsg("d", "ck", "img", "t", "b", false, true, true, "cancel_id", false, 42L)
         s.saveBackgroundConfig(c)
         assertEquals(c, PushStorage(store).loadBackgroundConfig())
         val noHook = c.copy(hookHandle = null, imageHttpsOnly = true)
         s.saveBackgroundConfig(noHook)
         assertEquals(noHook, s.loadBackgroundConfig())
+    }
+
+    @Test
+    fun `config saved before imageFirst existed loads with imageFirst true`() {
+        val store = InMemoryStore()
+        val s = PushStorage(store)
+        s.saveBackgroundConfig(BackgroundConfigMsg("d", "ck", "img", "t", "b", true, false, false, null, false, null))
+        store.putAll(mapOf("push_notifications.bgConfig.imageFirst" to null))
+        assertEquals(true, s.loadBackgroundConfig()?.imageFirst)
     }
 
     @Test

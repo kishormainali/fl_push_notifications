@@ -1,4 +1,5 @@
 import Foundation
+import PushNotificationsCore
 
 /// Persists the background config and the last launch-tap ids in the
 /// `push_notifications` UserDefaults suite.
@@ -9,7 +10,19 @@ final class PushStorage {
 
   private let defaults: UserDefaults
 
-  init(defaults: UserDefaults) { self.defaults = defaults }
+  /// Recently handled message ids, shared by every engine.
+  let messageIds: MessageDedupe
+  /// Dismissals that happened while no engine was listening.
+  let dismissals: DismissQueue
+  /// Diagnostics events waiting for the main isolate.
+  let events: EventLog
+
+  init(defaults: UserDefaults) {
+    self.defaults = defaults
+    self.messageIds = MessageDedupe(defaults: defaults)
+    self.dismissals = DismissQueue(defaults: defaults)
+    self.events = EventLog(defaults: defaults)
+  }
 
   /// The shared suite (falls back to standard defaults if it cannot be opened).
   static func sharedDefaults() -> UserDefaults {
@@ -30,6 +43,12 @@ final class PushStorage {
     defaults.set(c.imageHttpsOnly, forKey: k + "imageHttpsOnly")
     defaults.set(c.autoIncrementOnPush, forKey: k + "autoIncrementOnPush")
     defaults.set(c.autoClearOnForeground, forKey: k + "autoClearOnForeground")
+    defaults.set(c.imageFirst, forKey: k + "imageFirst")
+    if let key = c.cancelKey {
+      defaults.set(key, forKey: k + "cancelKey")
+    } else {
+      defaults.removeObject(forKey: k + "cancelKey")
+    }
     if let h = c.hookHandle {
       defaults.set(NSNumber(value: h), forKey: k + "hookHandle")
     } else {
@@ -50,6 +69,9 @@ final class PushStorage {
     return BackgroundConfigMsg(
       defaultChannelId: defaultChannelId, channelKey: channelKey, imageKey: imageKey,
       titleKey: titleKey, bodyKey: bodyKey, imageHttpsOnly: imageHttpsOnly,
-      autoIncrementOnPush: autoIncrement, autoClearOnForeground: autoClear, hookHandle: hook)
+      autoIncrementOnPush: autoIncrement, autoClearOnForeground: autoClear,
+      cancelKey: s("cancelKey"),
+      // Absent in a config saved by an older version: its behavior.
+      imageFirst: b("imageFirst") ?? true, hookHandle: hook)
   }
 }

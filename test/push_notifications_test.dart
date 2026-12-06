@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fl_push_notifications/src/config.dart';
+import 'package:fl_push_notifications/src/events.dart';
 import 'package:fl_push_notifications/src/messages.g.dart';
 import 'package:fl_push_notifications/src/push_message.dart';
 import 'package:fl_push_notifications/src/push_notifications.dart';
@@ -58,6 +59,7 @@ void main() {
     String imageKey = 'image',
     String titleKey = 'title',
     String bodyKey = 'body',
+    bool imageFirst = true,
   }) async {
     final p = build(isIOS: isIOS);
     await p.init(
@@ -68,6 +70,7 @@ void main() {
       showForegroundNotifications: show,
       channels: channels ?? [PushChannel(id: 'default', name: 'General')],
       defaultChannelId: defaultId,
+      imageFirst: imageFirst,
     );
     if (ready) p.markReady();
     await pump();
@@ -344,14 +347,14 @@ void main() {
     expect(taps, hasLength(1));
   });
 
-  test('foreground on Android shows a local notification and emits', () async {
+  test('foreground on Android shows a native notification and emits', () async {
     final p = await started();
     final emitted = <PushMessage>[];
     p.onForegroundMessage.listen(emitted.add);
     msg.onMessageCtl.add(rm('f1'));
     await pump();
-    expect(local.shown, hasLength(1));
-    expect(local.shown.single.$2, greaterThanOrEqualTo(0));
+    expect(host.shownNotifications, hasLength(1));
+    expect(host.shownNotifications.single.id, greaterThanOrEqualTo(0));
     expect(emitted.single.appState, PushAppState.foreground);
   });
 
@@ -415,6 +418,208 @@ void main() {
       expect(dismissed.single.id, 'm3');
       expect(dismissed.single.title, 'T');
     });
+
+    test('dismissals queued while the app was not running are replayed '
+        'once after init', () async {
+      host.pendingDismissals.addAll(['{"id":"q1"}', '{"id":"q2","title":"T"}']);
+      final p = build();
+      final dismissed = <PushMessage>[];
+      await p.init(decisionMaker: taps.add);
+      p.onDismiss.listen(dismissed.add);
+      await pump();
+      expect(dismissed.map((m) => m.id), ['q1', 'q2']);
+      expect(dismissed.first.appState, PushAppState.terminated);
+      expect(host.pendingDismissals, isEmpty);
+    });
+
+    test('a failing replay does not fail init', () async {
+      final p = build();
+      await p.init(decisionMaker: taps.add);
+      await pump();
+    });
+  });
+
+  group('cancel, inspect and permission', () {
+    test('cancel maps the message id to the native notification id', () async {
+      final p = await started();
+      await p.cancel('order-7');
+      await p.cancelGroup('chat');
+      await p.cancelAll();
+      expect(host.cancelledIds, [stableLocalId('order-7')]);
+      expect(host.cancelledGroups, ['chat']);
+      expect(host.cancelAllCalls, 1);
+    });
+
+    test('getActive turns the showing payloads into messages', () async {
+      final p = await started();
+      host.activePayloads.addAll(['{"id":"a","title":"T"}', '{"id":"b"}']);
+      final active = await p.getActive();
+      expect(active.map((m) => m.id), ['a', 'b']);
+      expect(active.first.title, 'T');
+      expect(active.first.source, MessageSource.local);
+    });
+
+    test('getPermissionStatus on Android follows the system switch', () async {
+      final p = await started();
+      expect(await p.getPermissionStatus(), PushPermissionStatus.granted);
+      host.notificationsEnabled = false;
+      expect(await p.getPermissionStatus(), PushPermissionStatus.denied);
+    });
+
+    test('getPermissionStatus on iOS maps the authorization status', () async {
+      final p = await started(isIOS: true);
+      for (final (status, expected) in [
+        (AuthorizationStatus.authorized, PushPermissionStatus.granted),
+        (AuthorizationStatus.provisional, PushPermissionStatus.provisional),
+        (AuthorizationStatus.denied, PushPermissionStatus.denied),
+        (AuthorizationStatus.notDetermined, PushPermissionStatus.notDetermined),
+      ]) {
+        msg.authorization = status;
+        expect(await p.getPermissionStatus(), expected);
+      }
+    });
+
+    test('settings and blocked channel calls reach the host', () async {
+      final p = await started();
+      host.blockedChannels.add('promo');
+      await p.openNotificationSettings(channelId: 'promo');
+      await p.openNotificationSettings();
+      expect(host.openedSettings, ['promo', null]);
+      expect(await p.isChannelBlocked('promo'), isTrue);
+      expect(await p.isChannelBlocked('default'), isFalse);
+    });
+  });
+
+  group('retract in the foreground', () {
+    Future<PushNotifications> startedWithCancelKey() async {
+      final p = build();
+      await p.init(decisionMaker: taps.add, cancelKey: 'cancel_id');
+      p.markReady();
+      await pump();
+      return p;
+    }
+
+    test('init saves the cancel key for the background isolate', () async {
+      await startedWithCancelKey();
+      expect(host.savedConfigs.single.cancelKey, 'cancel_id');
+    });
+
+    test('a data-only retract cancels and is not shown or emitted', () async {
+      final p = await startedWithCancelKey();
+      final emitted = <PushMessage>[];
+      p.onForegroundMessage.listen(emitted.add);
+      msg.onMessageCtl.add(
+        RemoteMessage(messageId: 'rt1', data: {'cancel_id': 'order-7'}),
+      );
+      await pump();
+      expect(host.cancelledIds, [stableLocalId('order-7')]);
+      expect(host.shownNotifications, isEmpty);
+      expect(emitted, isEmpty);
+    });
+
+    test('without a cancel key the same message is an ordinary one', () async {
+      await started();
+      msg.onMessageCtl.add(
+        RemoteMessage(
+          messageId: 'rt2',
+          data: {'cancel_id': 'order-7', 'title': 'T'},
+        ),
+      );
+      await pump();
+      expect(host.cancelledIds, isEmpty);
+      expect(host.shownNotifications, hasLength(1));
+    });
+  });
+
+  group('diagnostics events', () {
+    test(
+      'a displayed foreground message emits received and displayed',
+      () async {
+        final p = await started();
+        final events = <PushEvent>[];
+        p.onEvent.listen(events.add);
+        msg.onMessageCtl.add(rm('ev1'));
+        await pump();
+        expect(events.map((e) => e.type), [
+          PushEventType.received,
+          PushEventType.displayed,
+        ]);
+        expect(events.every((e) => e.messageId == 'ev1'), isTrue);
+      },
+    );
+
+    test('a duplicate emits duplicate', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      msg.onMessageCtl.add(rm('ev2'));
+      msg.onMessageCtl.add(rm('ev2'));
+      await pump();
+      expect(events.map((e) => e.type), contains(PushEventType.duplicate));
+    });
+
+    test('a failed display emits displayFailed', () async {
+      final p = await started();
+      host.failShow = true;
+      local.failShow = true;
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      msg.onMessageCtl.add(rm('ev3'));
+      await pump();
+      expect(events.last.type, PushEventType.displayFailed);
+    });
+
+    test('native events wait for a listener, then arrive in order', () async {
+      final p = await started();
+      host.loggedEvents.addAll([
+        PushEventMsg(type: 'received', messageId: 'b1', atMillis: 1),
+        PushEventMsg(
+          type: 'imageFallback',
+          messageId: 'b1',
+          detail: 'image unavailable',
+          atMillis: 2,
+        ),
+        PushEventMsg(type: 'from-the-future', atMillis: 3),
+      ]);
+      await pump();
+      expect(host.loggedEvents, hasLength(3), reason: 'nobody listens yet');
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await pump();
+      expect(events.map((e) => e.type), [
+        PushEventType.received,
+        PushEventType.imageFallback,
+      ]);
+      expect(events.last.detail, 'image unavailable');
+      expect(host.loggedEvents, isEmpty);
+    });
+
+    test('resuming the app drains the native events', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await pump();
+      host.loggedEvents.add(PushEventMsg(type: 'displayed', atMillis: 5));
+      await moveTo(AppLifecycleState.resumed);
+      expect(events.map((e) => e.type), [PushEventType.displayed]);
+    });
+
+    test('show() emits displayed, and displayFailed when it throws', () async {
+      final p = await started();
+      final events = <PushEvent>[];
+      p.onEvent.listen(events.add);
+      await p.show(const PushNotification(id: 's1', title: 'T'));
+      host.failShow = true;
+      await expectLater(
+        p.show(const PushNotification(id: 's2', title: 'T')),
+        throwsStateError,
+      );
+      await pump();
+      expect(events.map((e) => (e.type, e.messageId)), [
+        (PushEventType.displayed, 's1'),
+        (PushEventType.displayFailed, 's2'),
+      ]);
+    });
   });
 
   group('foreground localized text', () {
@@ -438,7 +643,7 @@ void main() {
       await pump();
       expect(emitted.single.title, 'Hello Ann');
       expect(emitted.single.body, 'Welcome back');
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     });
 
     test('a literal title wins; only the missing part is resolved', () async {
@@ -492,15 +697,15 @@ void main() {
     RemoteMessage dataOnly(String id, Map<String, dynamic> data) =>
         RemoteMessage(messageId: id, data: data);
 
-    test('Android data-only title/body shown locally and emitted', () async {
+    test('Android data-only title/body shown natively and emitted', () async {
       final p = await started();
       final emitted = <PushMessage>[];
       p.onForegroundMessage.listen(emitted.add);
       msg.onMessageCtl.add(dataOnly('d1', {'title': 'T', 'body': 'B'}));
       await pump();
-      expect(local.shown, hasLength(1));
-      expect(local.shown.single.$1.title, 'T');
-      expect(local.shown.single.$1.body, 'B');
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.title, 'T');
+      expect(host.shownNotifications.single.body, 'B');
       expect(emitted, hasLength(1));
     });
 
@@ -508,7 +713,7 @@ void main() {
       await started(titleKey: 'tt', bodyKey: 'bb');
       msg.onMessageCtl.add(dataOnly('d2', {'tt': 'T', 'bb': 'B'}));
       await pump();
-      expect(local.shown.single.$1.title, 'T');
+      expect(host.shownNotifications.single.title, 'T');
       expect(host.savedConfigs.single.titleKey, 'tt');
       expect(host.savedConfigs.single.bodyKey, 'bb');
     });
@@ -523,8 +728,8 @@ void main() {
         ),
       );
       await pump();
-      expect(local.shown.single.$1.title, 'N');
-      expect(local.shown.single.$1.body, 'M');
+      expect(host.shownNotifications.single.title, 'N');
+      expect(host.shownNotifications.single.body, 'M');
     });
 
     test('iOS data-only with title/body is shown via the host once', () async {
@@ -601,12 +806,28 @@ void main() {
       expect(emitted, hasLength(1));
     });
 
-    test('Android text-only message still uses LocalPort', () async {
+    test('Android text-only message also uses the native path', () async {
       await started();
       msg.onMessageCtl.add(rm('t1'));
       await pump();
-      expect(local.shown, hasLength(1));
-      expect(host.shownNotifications, isEmpty);
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.imageStyle, ImageStyle.none);
+      expect(local.shown, isEmpty);
+    });
+
+    test('the FCM notification color reaches the native builder', () async {
+      await started();
+      msg.onMessageCtl.add(
+        RemoteMessage(
+          messageId: 'c1',
+          notification: RemoteNotification(
+            title: 'T',
+            android: AndroidNotification(color: '#336699'),
+          ),
+        ),
+      );
+      await pump();
+      expect(host.shownNotifications.single.extras['color'], 0xFF336699);
     });
 
     test('host.showNotification failure falls back to LocalPort', () async {
@@ -668,13 +889,14 @@ void main() {
       final p = await started();
       final emitted = <PushMessage>[];
       p.onForegroundMessage.listen(emitted.add);
-      local.showGate = Completer<void>();
+      host.showGate = Completer<void>();
       msg.onMessageCtl.add(rm('slow'));
       await pump();
-      expect(local.shown, hasLength(1), reason: 'display has started');
+      expect(host.shownNotifications, isEmpty, reason: 'display is pending');
       expect(emitted, hasLength(1), reason: 'emitted while display is pending');
-      local.showGate!.complete();
+      host.showGate!.complete();
       await pump();
+      expect(host.shownNotifications, hasLength(1));
       expect(emitted, hasLength(1));
     },
   );
@@ -697,7 +919,7 @@ void main() {
     msg.onMessageCtl.add(rm('f1'));
     await pump();
     expect(emitted, hasLength(1));
-    expect(local.shown, hasLength(1));
+    expect(host.shownNotifications, hasLength(1));
     expect(msg.initialCalls, 1);
     expect(local.launchCalls, 1);
     expect(msg.onMessageCtl.hasListener, isTrue);
@@ -760,7 +982,10 @@ void main() {
     msg.onMessageCtl.add(rm('c1', data: {'channel_id': 'chat'}));
     msg.onMessageCtl.add(rm('c2', data: {'channel_id': 'nope'}));
     await pump();
-    expect(local.shown.map((s) => s.$1.channelId), ['chat', 'default']);
+    expect(host.shownNotifications.map((c) => c.channelId), [
+      'chat',
+      'default',
+    ]);
   });
 
   test('same messageId on onMessage twice displays once', () async {
@@ -770,8 +995,41 @@ void main() {
     msg.onMessageCtl.add(rm('dup'));
     msg.onMessageCtl.add(rm('dup'));
     await pump();
-    expect(local.shown, hasLength(1));
+    expect(host.shownNotifications, hasLength(1));
     expect(emitted, hasLength(1));
+  });
+
+  test('an id the native store already saw is not displayed', () async {
+    host.claimedIds.add('seen-before');
+    final p = await started();
+    final emitted = <PushMessage>[];
+    p.onForegroundMessage.listen(emitted.add);
+    msg.onMessageCtl.add(rm('seen-before'));
+    msg.onMessageCtl.add(rm('fresh-one'));
+    await pump();
+    expect(host.shownNotifications.map((c) => c.extras['messageId']), [
+      'fresh-one',
+    ]);
+    expect(emitted.map((m) => m.id), ['fresh-one']);
+  });
+
+  test('foreground display still works when the native store fails', () async {
+    host.failClaim = true;
+    await started();
+    msg.onMessageCtl.add(rm('x1'));
+    msg.onMessageCtl.add(rm('x1'));
+    await pump();
+    expect(host.shownNotifications, hasLength(1));
+  });
+
+  test('init saves imageFirst in the background config', () async {
+    await started();
+    expect(host.savedConfigs.single.imageFirst, isTrue);
+  });
+
+  test('init(imageFirst: false) is saved for the native side', () async {
+    await started(imageFirst: false);
+    expect(host.savedConfigs.single.imageFirst, isFalse);
   });
 
   test(
@@ -816,7 +1074,7 @@ void main() {
       msg.onMessageCtl.add(rm('r1'));
       await pump();
       expect(emitted, hasLength(1));
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     },
   );
 
@@ -830,7 +1088,7 @@ void main() {
       await p.init(decisionMaker: taps.add);
       msg.onMessageCtl.add(rm('r2'));
       await pump();
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     },
   );
 
