@@ -95,7 +95,8 @@ channel named "General" is created), `channelKey` (`'channel_id'`),
 `showForegroundNotifications` (`true`), `onBackgroundMessage`, `badge`
 (`BadgeConfig`), `imageKey` (`'image'`), `titleKey` (`'title'`), `bodyKey`
 (`'body'`), `imageHttpsOnly` (`true`), `imageFirst` (`true`, see
-[Images](#images)). Calling `init` again returns the first
+[Images](#images)), `cancelKey` (`null`, opt-in remote retract, see
+[Cancel, inspect and retract](#cancel-inspect-and-retract)). Calling `init` again returns the first
 call's result; a failed `init` can be retried. `autoRegister` (`true`) also
 registers for the Firebase Installation ID, see
 [Installation ID (FID) and FCM token](#installation-id-fid-and-fcm-token).
@@ -104,7 +105,9 @@ Other API: `markReady()`, `requestPermission()` (returns `PushPermissionStatus`)
 `token`, `onTokenChanged`, `register` / `unregister` / `onRegistered` /
 `onUnregistered` / `installationId`, `onForegroundMessage`, `onTap` (for analytics),
 `subscribeToTopic` / `unsubscribeFromTopic`, `createChannel` / `deleteChannel`,
-and the badge methods below.
+`cancel` / `cancelGroup` / `cancelAll` / `getActive`, `getPermissionStatus` /
+`openNotificationSettings` / `isChannelBlocked`, `onEvent`, and the badge
+methods below.
 
 ### The decision maker
 
@@ -584,7 +587,9 @@ How this plugin relates to those rules (this plugin, not from the Firebase page)
   handler with firebase_messaging). firebase_messaging drops background
   messages when no handler is registered, and also when the manifest
   meta-data `firebase_messaging_background_handler_enabled` is `false`; leave
-  it unset or `true` if you use this plugin's background handling.
+  it unset or `true` if you use this plugin's background handling. (Read from
+  the firebase_messaging 17.1.0 sources, not confirmed on a device; it applies
+  while the app is not in the foreground.)
 - On iOS a data-only push needs `content-available: 1` and the OS throttles
   delivery.
 

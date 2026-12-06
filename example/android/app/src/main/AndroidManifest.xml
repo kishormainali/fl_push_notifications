@@ -31,7 +31,8 @@
             android:name="flutterEmbedding"
             android:value="2" />
         <!-- Channel for notification messages shown by FCM itself; must match
-             init(defaultChannelId). -->
+             init(defaultChannelId)
+             in lib/main.dart (change both together). -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="default" />

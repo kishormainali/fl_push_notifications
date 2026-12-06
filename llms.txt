@@ -1,0 +1,62 @@
+# fl_push_notifications
+
+> Flutter plugin for push notifications on top of `firebase_messaging` and `flutter_local_notifications`. One `PushNotifications.init(...)` call wires permissions, channels, foreground/background display, taps, badges, images, dismissals, de-duplication and diagnostics on Android and iOS. Dart API in `lib/`, native Kotlin (Android) and Swift (iOS, Swift Package Manager only), glued by Pigeon.
+
+Read this before changing code. Version: see `pubspec.yaml`. Repository: https://github.com/kishormainali/fl_push_notifications
+
+## Docs
+
+- [README.md](README.md): user-facing guide, setup per platform, behavior per app state, guarantees. Update it when behavior changes.
+- [CHANGELOG.md](CHANGELOG.md): one entry per user-visible change under the unreleased heading. `tool/check_changelog.sh VERSION` (repo only, not published) must pass before tagging.
+- [doc/NOTIFICATION_COVERAGE.md](doc/NOTIFICATION_COVERAGE.md): how each payload shape (notification, data-only, localized, image, silent, retract) is handled per platform and how it is tested.
+- [doc/MANUAL_TEST_CHECKLIST.md](doc/MANUAL_TEST_CHECKLIST.md): device checks that unit tests cannot cover (`[DEFERRED RISK]` items).
+- [doc/NATIVE_ANDROID_DATA_ONLY_SPIKE.md](doc/NATIVE_ANDROID_DATA_ONLY_SPIKE.md): decision record, desk research only, no measurements.
+- Repo only (not in the published package): `doc/superpowers/plans/2026-12-06-production-grade-notifications.md`, the plan behind 0.3.0.
+
+## Layout
+
+- `lib/fl_push_notifications.dart`: the only public entry point; export list is the public API.
+- `lib/src/push_notifications.dart`: `PushNotifications` (init, show, cancel*, getActive, permission and channel state, onEvent, onDismiss, tokens/FID).
+- `lib/src/background_handler.dart`: top-level handler for background/terminated messages (runs in its own isolate on Android).
+- `lib/src/ports.dart` + `ports_impl.dart`: thin interfaces over firebase_messaging / flutter_local_notifications so tests use fakes (`test/fakes.dart`).
+- `pigeons/messages.dart` -> generated `lib/src/messages.g.dart`, `android/.../Messages.g.kt`, `ios/.../Messages.g.swift`. Never hand-edit `*.g.*`.
+- `android/src/main/kotlin/com/kishormainali/fl_push_notifications/`: presenter, builder, channel manager, dedupe, dismiss queue, event log, canceller, badge, image downloader.
+- `ios/fl_push_notifications/Sources/`: `PushNotificationsCore` (Flutter-free, unit-testable), `fl_push_notifications` (plugin target), `PushNotificationsServiceExtension` (NSE for images).
+- `example/`: runnable app; its iOS capabilities (Push Notifications, Background Modes) must be added in Xcode.
+
+## Commands
+
+- `flutter pub get`
+- `flutter analyze`
+- `dart format --set-exit-if-changed $(git ls-files 'lib/*.dart' 'test/*.dart' 'pigeons/*.dart' | grep -v '\.g\.dart')`
+- `flutter test`
+- Regenerate Pigeon after editing `pigeons/messages.dart`: `dart run pigeon --input pigeons/messages.dart`, then `dart format lib/src/messages.g.dart`. Pigeon is pinned at 30.0.4; the regenerated diff must be clean.
+- Swift core tests: `cd ios/fl_push_notifications && PUSH_NOTIFICATIONS_CORE_ONLY=1 swift test`
+- Kotlin unit tests: `cd example && flutter build apk --debug && cd android && ./gradlew :fl_push_notifications:testDebugUnitTest`
+- iOS build check: `cd example && flutter build ios --simulator --no-codesign`
+- Release: bump `pubspec.yaml` and README install line, rename the changelog heading, `tool/check_changelog.sh X.Y.Z`, `dart pub publish --dry-run`, then push an annotated tag `vX.Y.Z` (the tag triggers publishing to pub.dev; it cannot be undone).
+
+## Invariants (do not break)
+
+- A message id is claimed natively (`claimMessageId`) before showing and released if showing fails; duplicates never show twice and never bump the badge, but the user's background hook still runs. Messages without an id get a generated unique id.
+- Badge increments are atomic across engines (process-wide lock on Android, recursive lock on iOS).
+- Images are never cached: each download uses its own temp file that is deleted right after posting; leftovers are swept after 1 hour. On iOS the NSE deletes the file before calling the content handler.
+- Dismissals and events that happen when no Dart listener exists are queued natively (dismissals 50, events 200) and delivered once to the first listener; streams hold until they have a listener.
+- Android foreground display goes through the plugin's native path; `flutter_local_notifications` is only the fallback.
+- `cancelKey` is opt-in and defaults to `null`; do not give it a default value.
+- `init` must run before other `FirebaseMessaging` use on iOS (it subscribes to launch taps first) and registers the background handler; apps do not call `FirebaseMessaging.onBackgroundMessage` themselves.
+- Use either the FID APIs (`register`, `onRegistered`, `installationId`) or the deprecated token APIs, not both.
+- User code (background hook, decision maker) must be top-level and annotated `@pragma('vm:entry-point')`.
+- Keep native Core code Flutter-free so it stays testable without a Flutter toolchain.
+
+## Conventions
+
+- Add a test with every behavior change (Dart in `test/`, Kotlin in `android/src/test`, Swift in `ios/.../Tests`). Dart tests use `FakeHostApi`, `FakeMessagingPort`, `FakeLocalPort` from `test/fakes.dart`; extend the fakes when you add a host method.
+- Docs describing behavior (README, coverage table, checklist, changelog) change in the same commit as the code.
+- Mark anything not verified on a real device as such; do not claim device behavior from unit tests.
+- Commit messages: conventional prefixes (`feat:`, `fix:`, `docs:`, `chore(release):`).
+
+## Optional
+
+- [pub.dev package](https://pub.dev/packages/fl_push_notifications)
+- [Firebase Cloud Messaging for Flutter](https://firebase.google.com/docs/cloud-messaging/flutter/get-started)
