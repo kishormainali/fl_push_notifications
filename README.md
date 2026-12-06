@@ -345,7 +345,7 @@ and delivered once a listener subscribes.
 
 ## Platform setup
 
-Checked on 2026-11-21 against the Firebase Flutter FCM
+Checked on 2026-12-06 (previously 2026-11-21) against the Firebase Flutter FCM
 [get-started](https://firebase.google.com/docs/cloud-messaging/flutter/get-started)
 and [receive-messages](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages)
 pages (neither page shows a last-updated date). Unless labeled "(this plugin)", an item summarizes that page. Items labeled
@@ -575,10 +575,16 @@ How this plugin relates to those rules (this plugin, not from the Firebase page)
   hook must be top-level (annotate it with `@pragma('vm:entry-point')`);
   otherwise it is logged and not run. The plugin calls `Firebase.initializeApp()`
   (without options) before your hook runs, so you do not need to.
-- Duplicate suppression is by `messageId`, process-local, and recorded only after
-  a successful show (a failed show can be retried by a redelivery). A message
-  without a `messageId` gets a unique generated id each time, so it is never
-  deduplicated.
+- Duplicate suppression is by `messageId`, remembered natively (last 100 ids,
+  24 hours, shared by every engine and surviving process restarts). The id is
+  claimed before showing and released again if showing fails, so a redelivery
+  can retry. A message without a `messageId` gets a unique generated id each
+  time, so it is never deduplicated.
+- (this plugin) `init` must run at least once (it registers the background
+  handler with firebase_messaging). firebase_messaging drops background
+  messages when no handler is registered, and also when the manifest
+  meta-data `firebase_messaging_background_handler_enabled` is `false`; leave
+  it unset or `true` if you use this plugin's background handling.
 - On iOS a data-only push needs `content-available: 1` and the OS throttles
   delivery.
 
@@ -626,8 +632,9 @@ status can also mean the permission was never requested (undetermined). How
   overrides it if the `POST_NOTIFICATIONS` request is refused. Android never
   yields `notDetermined` from this call, because it always asks. So a `denied`
   result after `requestPermission()` means the user refused or the system will
-  not prompt again, not "not asked yet". The plugin has no call that reads the
-  status without prompting.
+  not prompt again, not "not asked yet". `getPermissionStatus()` reads the status
+  without prompting; on Android 13+ its `denied` can still mean "never asked",
+  so track whether you have asked.
 
 ### Images and the iOS Notification Service Extension
 

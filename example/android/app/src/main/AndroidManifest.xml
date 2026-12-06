@@ -30,6 +30,11 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Channel for notification messages shown by FCM itself; must match
+             init(defaultChannelId). -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="default" />
         <!-- Use the Firebase Installation ID (FID) for registration
              management (recommended by the Firebase docs). -->
         <meta-data
