@@ -117,6 +117,10 @@ abstract class PushHostApi {
   BackgroundConfigMsg? loadBackgroundConfig();
   String? consumeLaunchPayload();
 
+  /// Tap payloads of plugin-posted notifications that were dismissed while no
+  /// Flutter engine was listening (oldest first, at most 50). Returned once.
+  List<String> takePendingDismissals();
+
   /// Records [id] as handled. Returns false when it was already recorded
   /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
   /// Shared by every engine and survives process restarts.

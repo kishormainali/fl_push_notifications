@@ -27,6 +27,7 @@ class PushHostApiImpl(
     override fun saveBackgroundConfig(config: BackgroundConfigMsg) =
         storage.saveBackgroundConfig(config)
     override fun loadBackgroundConfig(): BackgroundConfigMsg? = storage.loadBackgroundConfig()
+    override fun takePendingDismissals(): List<String> = storage.dismissals.take()
     override fun claimMessageId(id: String): Boolean = storage.messageIds.claim(id)
     override fun releaseMessageId(id: String) = storage.messageIds.release(id)
     override fun consumeLaunchPayload(): String? = takeLaunchPayload()

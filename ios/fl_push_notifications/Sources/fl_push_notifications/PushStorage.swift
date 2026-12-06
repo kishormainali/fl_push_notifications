@@ -12,10 +12,13 @@ final class PushStorage {
 
   /// Recently handled message ids, shared by every engine.
   let messageIds: MessageDedupe
+  /// Dismissals that happened while no engine was listening.
+  let dismissals: DismissQueue
 
   init(defaults: UserDefaults) {
     self.defaults = defaults
     self.messageIds = MessageDedupe(defaults: defaults)
+    self.dismissals = DismissQueue(defaults: defaults)
   }
 
   /// The shared suite (falls back to standard defaults if it cannot be opened).

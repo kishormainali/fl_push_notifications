@@ -549,6 +549,9 @@ protocol PushHostApi {
   func saveBackgroundConfig(config: BackgroundConfigMsg) throws
   func loadBackgroundConfig() throws -> BackgroundConfigMsg?
   func consumeLaunchPayload() throws -> String?
+  /// Tap payloads of plugin-posted notifications that were dismissed while no
+  /// Flutter engine was listening (oldest first, at most 50). Returned once.
+  func takePendingDismissals() throws -> [String]
   /// Records [id] as handled. Returns false when it was already recorded
   /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
   /// Shared by every engine and survives process restarts.
@@ -734,6 +737,21 @@ class PushHostApiSetup {
       }
     } else {
       consumeLaunchPayloadChannel.setMessageHandler(nil)
+    }
+    /// Tap payloads of plugin-posted notifications that were dismissed while no
+    /// Flutter engine was listening (oldest first, at most 50). Returned once.
+    let takePendingDismissalsChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.takePendingDismissals\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      takePendingDismissalsChannel.setMessageHandler { _, reply in
+        do {
+          let result = try api.takePendingDismissals()
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      takePendingDismissalsChannel.setMessageHandler(nil)
     }
     /// Records [id] as handled. Returns false when it was already recorded
     /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.

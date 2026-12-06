@@ -99,8 +99,12 @@ public class PushNotificationsPlugin: NSObject, FlutterPlugin {
     let userInfo = response.notification.request.content.userInfo
     guard let payload = userInfo[NotificationBuilder.payloadKey] as? String else { return }
     if response.actionIdentifier == UNNotificationDismissActionIdentifier {
-      // Reported live only: a dismissal is not worth queueing for the next launch.
-      Self.dismissDeliverer?(payload)
+      if let deliver = Self.dismissDeliverer {
+        deliver(payload)
+      } else {
+        // No engine yet: keep it for the next `init`.
+        PushStorage(defaults: PushStorage.sharedDefaults()).dismissals.add(payload)
+      }
     } else if response.actionIdentifier != UNNotificationDefaultActionIdentifier {
       let active =
         Self.appActive?.isActive ?? (UIApplication.shared.applicationState == .active)

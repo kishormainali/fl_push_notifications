@@ -555,6 +555,11 @@ interface PushHostApi {
   fun loadBackgroundConfig(): BackgroundConfigMsg?
   fun consumeLaunchPayload(): String?
   /**
+   * Tap payloads of plugin-posted notifications that were dismissed while no
+   * Flutter engine was listening (oldest first, at most 50). Returned once.
+   */
+  fun takePendingDismissals(): List<String>
+  /**
    * Records [id] as handled. Returns false when it was already recorded
    * (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
    * Shared by every engine and survives process restarts.
@@ -767,6 +772,21 @@ interface PushHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               listOf(api.consumeLaunchPayload())
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.fl_push_notifications.PushHostApi.takePendingDismissals$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { _, reply ->
+            val wrapped: List<Any?> = try {
+              listOf(api.takePendingDismissals())
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
             }

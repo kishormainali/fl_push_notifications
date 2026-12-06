@@ -218,4 +218,13 @@ void main() {
     );
     expect(seen, ['u']);
   });
+
+  test('parseNotificationColor accepts #rrggbb only', () {
+    expect(parseNotificationColor('#336699'), 0xFF336699);
+    expect(parseNotificationColor(' #AbCdEf '), 0xFFABCDEF);
+    expect(parseNotificationColor(null), isNull);
+    expect(parseNotificationColor('336699'), isNull);
+    expect(parseNotificationColor('#fff'), isNull);
+    expect(parseNotificationColor('#gggggg'), isNull);
+  });
 }

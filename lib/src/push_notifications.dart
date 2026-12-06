@@ -262,6 +262,7 @@ class PushNotifications {
       }
 
       await _deliverLaunchTaps();
+      unawaited(_replayDismissals());
 
       if (autoRegister) {
         // Listeners first so the registration event cannot be missed. Not
@@ -638,12 +639,37 @@ class PushNotifications {
   }
 
   /// Notifications posted by this plugin that the user dismissed (swiped
-  /// away), while the app process was running. Dismissals that happen while
-  /// the app is not running are not reported.
+  /// away). Dismissals that happened while the app was not running are
+  /// reported once, to the first listener (with `appState` terminated).
   Stream<PushMessage> get onDismiss => _dismissed.stream;
 
-  final StreamController<PushMessage> _dismissed =
-      StreamController<PushMessage>.broadcast();
+  late final StreamController<PushMessage> _dismissed =
+      StreamController<PushMessage>.broadcast(onListen: _releaseDismissals);
+
+  /// Replayed dismissals waiting for the first [onDismiss] listener.
+  final List<PushMessage> _heldDismissals = [];
+
+  void _releaseDismissals() {
+    if (_heldDismissals.isEmpty) return;
+    final items = [..._heldDismissals];
+    _heldDismissals.clear();
+    scheduleMicrotask(() => items.forEach(_dismissed.add));
+  }
+
+  /// Emits, on [onDismiss], the dismissals that happened while the app was not
+  /// running. They are held until the stream has a listener, so none is lost
+  /// to a listener that attaches after `init`.
+  Future<void> _replayDismissals() async {
+    try {
+      final pending = await _host.takePendingDismissals();
+      for (final payload in pending) {
+        _heldDismissals.add(_fromPayload(payload, PushAppState.terminated));
+      }
+      if (_dismissed.hasListener) _releaseDismissals();
+    } catch (e) {
+      debugPrint('fl_push_notifications: replaying dismissals failed: $e');
+    }
+  }
 
   void _onNativeDismiss(String payload) =>
       _dismissed.add(_fromPayload(payload, _liveTapState()));
@@ -737,7 +763,12 @@ class PushNotifications {
     // Emitted first: the display may wait on an image download (~10 s).
     _foreground.add(m);
     if (!_showForeground || (m.title == null && m.body == null)) return;
-    if (!isIOS) return _displayForeground(m);
+    if (!isIOS) {
+      return _displayForeground(
+        m,
+        color: parseNotificationColor(rm.notification?.android?.color),
+      );
+    }
     // iOS: a message with a `notification` block is presented by the OS
     // (setForegroundPresentation; an image only if the Notification Service
     // Extension ran), so it is not shown again here. A data-only message gets
@@ -773,27 +804,29 @@ class PushNotifications {
     }
   }
 
-  Future<void> _displayForeground(PushMessage m) async {
-    final image = m.imageUrl;
-    if (image != null && image.isNotEmpty) {
-      // Native BigPicture. Image failure must never lose the notification.
-      try {
-        await _host.showNotification(
-          buildNativeContent(
-            messageId: m.id,
-            title: m.title,
-            body: m.body,
-            channelId: m.channelId,
-            data: m.data,
-            imageUrl: image,
-          ),
-        );
-        return;
-      } catch (e) {
-        debugPrint(
-          'fl_push_notifications: native image show failed, text-only: $e',
-        );
-      }
+  /// Android foreground display. The native path is the only one with the
+  /// plugin's small icon, groups, buttons and dismiss callback, so every
+  /// message goes through it; `flutter_local_notifications` is only the
+  /// fallback when the native call fails, so a notification is never lost.
+  Future<void> _displayForeground(PushMessage m, {int? color}) async {
+    try {
+      await _host.showNotification(
+        buildNativeContent(
+          messageId: m.id,
+          title: m.title,
+          body: m.body,
+          channelId: m.channelId,
+          data: m.data,
+          imageUrl: m.imageUrl,
+          color: color,
+        ),
+      );
+      return;
+    } catch (e) {
+      debugPrint(
+        'fl_push_notifications: native show failed, using the local '
+        'notification fallback: $e',
+      );
     }
     try {
       await _local.show(m, id: stableLocalId(m.id));

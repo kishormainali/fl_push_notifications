@@ -741,6 +741,26 @@ class PushHostApi {
     return pigeonVar_replyValue as String?;
   }
 
+  /// Tap payloads of plugin-posted notifications that were dismissed while no
+  /// Flutter engine was listening (oldest first, at most 50). Returned once.
+  Future<List<String>> takePendingDismissals() async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.takePendingDismissals$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(null);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return (pigeonVar_replyValue! as List<Object?>).cast<String>();
+  }
+
   /// Records [id] as handled. Returns false when it was already recorded
   /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
   /// Shared by every engine and survives process restarts.

@@ -7,7 +7,7 @@ Dart/Swift/Kotlin unit tests; "Manual" means it needs a device
 | Payload | State | Android | iOS | Verified |
 | --- | --- | --- | --- | --- |
 | `notification` block (title/body) | background / terminated | Shown by the FCM SDK; tap reaches Dart | Shown by the OS; tap reaches Dart | Unit (tap path), Manual (display) |
-| `notification` block | foreground | Shown by the plugin (local/native) | Shown by the OS (`setForegroundPresentation`) | Unit |
+| `notification` block | foreground | Shown by the plugin's native path (icon, groups, accent `color`); `flutter_local_notifications` only as a fallback when that fails | Shown by the OS (`setForegroundPresentation`) | Unit |
 | `notification` + `*_loc_key` (+ args) | background / terminated | FCM resolves from app string resources | OS resolves from `Localizable.strings` | Manual |
 | `notification` + `*_loc_key` (+ args) | foreground | Resolved natively by the plugin (`resolveLocalizedString`); before, nothing was shown | OS presents it; the stream and tap messages get the resolved text | Unit (Dart), Swift unit (missing key) |
 | data-only (`title`/`body` keys) | any | Plugin background handler / foreground handler shows it | Same, native | Unit |
@@ -21,9 +21,9 @@ Dart/Swift/Kotlin unit tests; "Manual" means it needs a device
 
 ## Known gaps
 
-* Android `notification` fields beyond title, body, image and channel (sound,
-  color, tag, sticky, ticker) are not applied when the plugin itself shows the
-  foreground notification.
+* Android `notification` fields beyond title, body, image, channel and accent
+  `color` (sound, tag, sticky, ticker) are not applied when the plugin itself
+  shows the foreground notification.
 * iOS subtitle and interruption level: the OS applies them to `notification`
   block messages. Data-only messages have no FCM field for them, so the
   plugin-shown notification has none.

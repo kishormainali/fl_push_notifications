@@ -8,19 +8,24 @@ import android.content.Intent
 class DismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val payload = intent.getStringExtra(NotificationBuilder.PAYLOAD_EXTRA) ?: return
-        DismissBus.emit(payload)
+        // No running engine: keep it for the next init instead of dropping it.
+        if (!DismissBus.emit(payload)) {
+            DismissQueue(SharedPreferencesStore(context)).add(payload)
+        }
     }
 }
 
 /**
- * Hands dismissals to the running Flutter engine. Without a listener (the app
- * process is not running Dart) a dismissal is dropped.
+ * Hands dismissals to the running Flutter engine. [emit] returns false when
+ * there is no listener (the app process is not running Dart).
  */
 object DismissBus {
     @Volatile
     var listener: ((String) -> Unit)? = null
 
-    fun emit(payload: String) {
-        listener?.invoke(payload)
+    fun emit(payload: String): Boolean {
+        val l = listener ?: return false
+        l(payload)
+        return true
     }
 }

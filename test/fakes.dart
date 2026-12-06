@@ -193,7 +193,15 @@ class FakeHostApi extends PushHostApi {
   /// Natively remembered message ids; share one instance between hosts to
   /// model a process restart.
   Set<String> claimedIds = <String>{};
+  final pendingDismissals = <String>[];
   bool failClaim = false;
+  @override
+  Future<List<String>> takePendingDismissals() async {
+    final out = [...pendingDismissals];
+    pendingDismissals.clear();
+    return out;
+  }
+
   final releasedIds = <String>[];
   @override
   Future<bool> claimMessageId(String id) async {

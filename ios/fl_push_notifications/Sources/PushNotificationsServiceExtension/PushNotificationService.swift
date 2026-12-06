@@ -45,9 +45,11 @@ open class PushNotificationService: UNNotificationServiceExtension {
     Task {
       let file = await downloader.download(
         url: url, timeout: Self.timeout, maxBytes: Self.maxBytes, httpsOnly: true)
-      // The attachment is a copy, so the download is not needed afterwards.
-      defer { if let file { try? FileManager.default.removeItem(at: file) } }
-      if let file, let attachment = NotificationBuilder.attachment(for: file) {
+      // The attachment is a copy, so the download is removed before the
+      // handler runs (the handler may end the extension's work).
+      let attachment = file.flatMap { NotificationBuilder.attachment(for: $0) }
+      if let file { try? FileManager.default.removeItem(at: file) }
+      if let attachment {
         mutable.attachments = mutable.attachments + [attachment]
         self.deliver(mutable)
       } else {

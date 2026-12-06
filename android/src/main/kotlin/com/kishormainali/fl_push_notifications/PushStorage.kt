@@ -53,6 +53,9 @@ class PushStorage(private val store: KeyValueStore) {
     /** Recently handled message ids, shared by every engine. */
     val messageIds = MessageDedupe(store)
 
+    /** Dismissals that happened while no engine was listening. */
+    val dismissals = DismissQueue(store)
+
     fun getLastLaunchId(): String? = store.getString(KEY_LAST_LAUNCH_ID)
 
     fun setLastLaunchId(id: String) = store.putAll(mapOf(KEY_LAST_LAUNCH_ID to id))

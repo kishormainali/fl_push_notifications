@@ -39,6 +39,9 @@ NotificationContent buildNativeContent({
   int? badge,
   String? groupKey,
   List<NotificationAction> actions = const [],
+
+  /// Android accent color as ARGB (`FCM notification.android.color`).
+  int? color,
 }) {
   final hasImage = imageUrl != null && imageUrl.isNotEmpty;
   return NotificationContent(
@@ -53,7 +56,7 @@ NotificationContent buildNativeContent({
     groupKey: groupKey,
     actions: actions,
     // Native tap payload uses this as its `id` so taps dedupe by messageId.
-    extras: messageId != null ? {'messageId': messageId} : const {},
+    extras: {'messageId': ?messageId, 'color': ?color},
   );
 }
 

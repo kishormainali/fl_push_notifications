@@ -101,6 +101,14 @@ class NotificationPlannerTest {
     }
 
     @Test
+    fun `accent color comes from extras whether it decodes as Int or Long`() {
+        assertEquals(0xFF336699.toInt(), plan(content(extras = mapOf("color" to 0xFF336699L))).color)
+        assertEquals(0x00336699, plan(content(extras = mapOf("color" to 0x00336699))).color)
+        assertNull(plan(content()).color)
+        assertNull(plan(content(extras = mapOf("color" to "red"))).color)
+    }
+
+    @Test
     fun `an update alerts only once and a first post does not`() {
         assertTrue(plan(content(), hasBitmap = true).alertOnce.not())
         assertTrue(

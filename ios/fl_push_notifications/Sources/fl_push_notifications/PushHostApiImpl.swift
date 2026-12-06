@@ -39,6 +39,7 @@ final class PushHostApiImpl: PushHostApi {
     storage.saveBackgroundConfig(config)
   }
   func loadBackgroundConfig() throws -> BackgroundConfigMsg? { storage.loadBackgroundConfig() }
+  func takePendingDismissals() throws -> [String] { storage.dismissals.take() }
   func claimMessageId(id: String) throws -> Bool { storage.messageIds.claim(id) }
   func releaseMessageId(id: String) throws { storage.messageIds.release(id) }
   /// Called by Dart's `init` (after it registered the tap handler): binds live

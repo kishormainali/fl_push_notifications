@@ -204,3 +204,12 @@ class PushMessage {
     'channelId': channelId,
   });
 }
+
+/// Parses an FCM `notification.android.color` (`#rrggbb`) into an opaque ARGB
+/// int, or `null` when absent or malformed.
+int? parseNotificationColor(String? hex) {
+  if (hex == null) return null;
+  final m = RegExp(r'^#([0-9a-fA-F]{6})$').firstMatch(hex.trim());
+  if (m == null) return null;
+  return 0xFF000000 | int.parse(m.group(1)!, radix: 16);
+}

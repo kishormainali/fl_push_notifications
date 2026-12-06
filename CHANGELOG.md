@@ -16,6 +16,16 @@
   replaces it with the picture version when the image arrives, without
   sounding again; the default (`true`) keeps waiting for the image. Pigeon:
   `BackgroundConfigMsg` gains `imageFirst`.
+* Android foreground notifications now always go through the plugin's native
+  path (plugin small icon, groups, buttons, dismiss callback, and the FCM
+  `notification.android.color` accent). `flutter_local_notifications` is only
+  the fallback when the native call fails.
+* `onDismiss` now also reports notifications that were dismissed while the app
+  was not running: they are queued natively (50 at most) and delivered once to
+  the first listener after `init`, with `appState` terminated. Pigeon:
+  `takePendingDismissals`.
+* Fix (iOS): the Notification Service Extension could still be holding the
+  downloaded image file when its content handler ran.
 
 ## 0.2.0
 

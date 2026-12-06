@@ -33,6 +33,8 @@ data class NotificationPlan(
     val actions: List<PlannedAction> = emptyList(),
     /** An update of an already posted notification: it must not sound or vibrate again. */
     val alertOnce: Boolean = false,
+    /** Accent color (ARGB) from the FCM notification, if any. */
+    val color: Int? = null,
 )
 
 object NotificationPlanner {
@@ -64,6 +66,7 @@ object NotificationPlanner {
                 PlannedAction(it.id, it.title, payloadJson(content, channelId, it.id))
             },
             alertOnce = update,
+            color = (content.extras["color"] as? Number)?.toInt(),
         )
     }
 
@@ -201,6 +204,7 @@ object NotificationBuilder {
             .setContentText(plan.body)
             .setAutoCancel(true)
             .setOnlyAlertOnce(plan.alertOnce)
+        plan.color?.let { b.setColor(it) }
         plan.number?.let { b.setNumber(it) }
         when (plan.style) {
             NotificationStyleKind.BIG_PICTURE -> {

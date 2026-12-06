@@ -346,14 +346,14 @@ void main() {
     expect(taps, hasLength(1));
   });
 
-  test('foreground on Android shows a local notification and emits', () async {
+  test('foreground on Android shows a native notification and emits', () async {
     final p = await started();
     final emitted = <PushMessage>[];
     p.onForegroundMessage.listen(emitted.add);
     msg.onMessageCtl.add(rm('f1'));
     await pump();
-    expect(local.shown, hasLength(1));
-    expect(local.shown.single.$2, greaterThanOrEqualTo(0));
+    expect(host.shownNotifications, hasLength(1));
+    expect(host.shownNotifications.single.id, greaterThanOrEqualTo(0));
     expect(emitted.single.appState, PushAppState.foreground);
   });
 
@@ -417,6 +417,25 @@ void main() {
       expect(dismissed.single.id, 'm3');
       expect(dismissed.single.title, 'T');
     });
+
+    test('dismissals queued while the app was not running are replayed '
+        'once after init', () async {
+      host.pendingDismissals.addAll(['{"id":"q1"}', '{"id":"q2","title":"T"}']);
+      final p = build();
+      final dismissed = <PushMessage>[];
+      await p.init(decisionMaker: taps.add);
+      p.onDismiss.listen(dismissed.add);
+      await pump();
+      expect(dismissed.map((m) => m.id), ['q1', 'q2']);
+      expect(dismissed.first.appState, PushAppState.terminated);
+      expect(host.pendingDismissals, isEmpty);
+    });
+
+    test('a failing replay does not fail init', () async {
+      final p = build();
+      await p.init(decisionMaker: taps.add);
+      await pump();
+    });
   });
 
   group('foreground localized text', () {
@@ -440,7 +459,7 @@ void main() {
       await pump();
       expect(emitted.single.title, 'Hello Ann');
       expect(emitted.single.body, 'Welcome back');
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     });
 
     test('a literal title wins; only the missing part is resolved', () async {
@@ -494,15 +513,15 @@ void main() {
     RemoteMessage dataOnly(String id, Map<String, dynamic> data) =>
         RemoteMessage(messageId: id, data: data);
 
-    test('Android data-only title/body shown locally and emitted', () async {
+    test('Android data-only title/body shown natively and emitted', () async {
       final p = await started();
       final emitted = <PushMessage>[];
       p.onForegroundMessage.listen(emitted.add);
       msg.onMessageCtl.add(dataOnly('d1', {'title': 'T', 'body': 'B'}));
       await pump();
-      expect(local.shown, hasLength(1));
-      expect(local.shown.single.$1.title, 'T');
-      expect(local.shown.single.$1.body, 'B');
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.title, 'T');
+      expect(host.shownNotifications.single.body, 'B');
       expect(emitted, hasLength(1));
     });
 
@@ -510,7 +529,7 @@ void main() {
       await started(titleKey: 'tt', bodyKey: 'bb');
       msg.onMessageCtl.add(dataOnly('d2', {'tt': 'T', 'bb': 'B'}));
       await pump();
-      expect(local.shown.single.$1.title, 'T');
+      expect(host.shownNotifications.single.title, 'T');
       expect(host.savedConfigs.single.titleKey, 'tt');
       expect(host.savedConfigs.single.bodyKey, 'bb');
     });
@@ -525,8 +544,8 @@ void main() {
         ),
       );
       await pump();
-      expect(local.shown.single.$1.title, 'N');
-      expect(local.shown.single.$1.body, 'M');
+      expect(host.shownNotifications.single.title, 'N');
+      expect(host.shownNotifications.single.body, 'M');
     });
 
     test('iOS data-only with title/body is shown via the host once', () async {
@@ -603,12 +622,28 @@ void main() {
       expect(emitted, hasLength(1));
     });
 
-    test('Android text-only message still uses LocalPort', () async {
+    test('Android text-only message also uses the native path', () async {
       await started();
       msg.onMessageCtl.add(rm('t1'));
       await pump();
-      expect(local.shown, hasLength(1));
-      expect(host.shownNotifications, isEmpty);
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.imageStyle, ImageStyle.none);
+      expect(local.shown, isEmpty);
+    });
+
+    test('the FCM notification color reaches the native builder', () async {
+      await started();
+      msg.onMessageCtl.add(
+        RemoteMessage(
+          messageId: 'c1',
+          notification: RemoteNotification(
+            title: 'T',
+            android: AndroidNotification(color: '#336699'),
+          ),
+        ),
+      );
+      await pump();
+      expect(host.shownNotifications.single.extras['color'], 0xFF336699);
     });
 
     test('host.showNotification failure falls back to LocalPort', () async {
@@ -670,13 +705,14 @@ void main() {
       final p = await started();
       final emitted = <PushMessage>[];
       p.onForegroundMessage.listen(emitted.add);
-      local.showGate = Completer<void>();
+      host.showGate = Completer<void>();
       msg.onMessageCtl.add(rm('slow'));
       await pump();
-      expect(local.shown, hasLength(1), reason: 'display has started');
+      expect(host.shownNotifications, isEmpty, reason: 'display is pending');
       expect(emitted, hasLength(1), reason: 'emitted while display is pending');
-      local.showGate!.complete();
+      host.showGate!.complete();
       await pump();
+      expect(host.shownNotifications, hasLength(1));
       expect(emitted, hasLength(1));
     },
   );
@@ -699,7 +735,7 @@ void main() {
     msg.onMessageCtl.add(rm('f1'));
     await pump();
     expect(emitted, hasLength(1));
-    expect(local.shown, hasLength(1));
+    expect(host.shownNotifications, hasLength(1));
     expect(msg.initialCalls, 1);
     expect(local.launchCalls, 1);
     expect(msg.onMessageCtl.hasListener, isTrue);
@@ -762,7 +798,10 @@ void main() {
     msg.onMessageCtl.add(rm('c1', data: {'channel_id': 'chat'}));
     msg.onMessageCtl.add(rm('c2', data: {'channel_id': 'nope'}));
     await pump();
-    expect(local.shown.map((s) => s.$1.channelId), ['chat', 'default']);
+    expect(host.shownNotifications.map((c) => c.channelId), [
+      'chat',
+      'default',
+    ]);
   });
 
   test('same messageId on onMessage twice displays once', () async {
@@ -772,7 +811,7 @@ void main() {
     msg.onMessageCtl.add(rm('dup'));
     msg.onMessageCtl.add(rm('dup'));
     await pump();
-    expect(local.shown, hasLength(1));
+    expect(host.shownNotifications, hasLength(1));
     expect(emitted, hasLength(1));
   });
 
@@ -784,7 +823,9 @@ void main() {
     msg.onMessageCtl.add(rm('seen-before'));
     msg.onMessageCtl.add(rm('fresh-one'));
     await pump();
-    expect(local.shown.map((s) => s.$1.id), ['fresh-one']);
+    expect(host.shownNotifications.map((c) => c.extras['messageId']), [
+      'fresh-one',
+    ]);
     expect(emitted.map((m) => m.id), ['fresh-one']);
   });
 
@@ -794,7 +835,7 @@ void main() {
     msg.onMessageCtl.add(rm('x1'));
     msg.onMessageCtl.add(rm('x1'));
     await pump();
-    expect(local.shown, hasLength(1));
+    expect(host.shownNotifications, hasLength(1));
   });
 
   test('init saves imageFirst in the background config', () async {
@@ -849,7 +890,7 @@ void main() {
       msg.onMessageCtl.add(rm('r1'));
       await pump();
       expect(emitted, hasLength(1));
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     },
   );
 
@@ -863,7 +904,7 @@ void main() {
       await p.init(decisionMaker: taps.add);
       msg.onMessageCtl.add(rm('r2'));
       await pump();
-      expect(local.shown, hasLength(1));
+      expect(host.shownNotifications, hasLength(1));
     },
   );
 
