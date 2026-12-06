@@ -365,6 +365,7 @@ class BackgroundConfigMsg {
     required this.imageHttpsOnly,
     required this.autoIncrementOnPush,
     required this.autoClearOnForeground,
+    required this.imageFirst,
     this.hookHandle,
   });
 
@@ -384,6 +385,10 @@ class BackgroundConfigMsg {
 
   bool autoClearOnForeground;
 
+  /// When true the notification waits for its image; when false the text is
+  /// posted at once and the same notification is updated with the image.
+  bool imageFirst;
+
   int? hookHandle;
 
   List<Object?> _toList() {
@@ -396,6 +401,7 @@ class BackgroundConfigMsg {
       imageHttpsOnly,
       autoIncrementOnPush,
       autoClearOnForeground,
+      imageFirst,
       hookHandle,
     ];
   }
@@ -415,7 +421,8 @@ class BackgroundConfigMsg {
       imageHttpsOnly: result[5]! as bool,
       autoIncrementOnPush: result[6]! as bool,
       autoClearOnForeground: result[7]! as bool,
-      hookHandle: result[8] as int?,
+      imageFirst: result[8]! as bool,
+      hookHandle: result[9] as int?,
     );
   }
 
@@ -436,6 +443,7 @@ class BackgroundConfigMsg {
         _deepEquals(imageHttpsOnly, other.imageHttpsOnly) &&
         _deepEquals(autoIncrementOnPush, other.autoIncrementOnPush) &&
         _deepEquals(autoClearOnForeground, other.autoClearOnForeground) &&
+        _deepEquals(imageFirst, other.imageFirst) &&
         _deepEquals(hookHandle, other.hookHandle);
   }
 
@@ -445,7 +453,7 @@ class BackgroundConfigMsg {
 
   @override
   String toString() {
-    return 'BackgroundConfigMsg(defaultChannelId: $defaultChannelId, channelKey: $channelKey, imageKey: $imageKey, titleKey: $titleKey, bodyKey: $bodyKey, imageHttpsOnly: $imageHttpsOnly, autoIncrementOnPush: $autoIncrementOnPush, autoClearOnForeground: $autoClearOnForeground, hookHandle: $hookHandle)';
+    return 'BackgroundConfigMsg(defaultChannelId: $defaultChannelId, channelKey: $channelKey, imageKey: $imageKey, titleKey: $titleKey, bodyKey: $bodyKey, imageHttpsOnly: $imageHttpsOnly, autoIncrementOnPush: $autoIncrementOnPush, autoClearOnForeground: $autoClearOnForeground, imageFirst: $imageFirst, hookHandle: $hookHandle)';
   }
 }
 
@@ -731,6 +739,49 @@ class PushHostApi {
       isNullValid: true,
     );
     return pigeonVar_replyValue as String?;
+  }
+
+  /// Records [id] as handled. Returns false when it was already recorded
+  /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+  /// Shared by every engine and survives process restarts.
+  Future<bool> claimMessageId(String id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.claimMessageId$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: false,
+    );
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Forgets [id] again, so a redelivery can be handled after a failed show.
+  Future<void> releaseMessageId(String id) async {
+    final pigeonVar_channelName =
+        'dev.flutter.pigeon.fl_push_notifications.PushHostApi.releaseMessageId$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(
+      <Object?>[id],
+    );
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+    _extractReplyValueOrThrow(
+      pigeonVar_replyList,
+      pigeonVar_channelName,
+      isNullValid: true,
+    );
   }
 
   /// Looks up the app string named [key] (an Android string resource, or an

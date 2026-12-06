@@ -121,6 +121,10 @@ class PushNotifications {
   /// notification payload lacks an image, title or body. [imageHttpsOnly]
   /// restricts image downloads to https. When [autoRegister] is true the app
   /// is registered with FCM, delivering its installation id on [onRegistered].
+  /// By default a notification with an image waits for the download; with
+  /// [imageFirst] false its text is shown at once and the same notification
+  /// is then updated with the image (without sounding again). If the image
+  /// cannot be fetched the text notification stays.
   ///
   /// Repeat calls return the first call's future; a failed call may be retried.
   Future<void> init({
@@ -136,6 +140,7 @@ class PushNotifications {
     String bodyKey = 'body',
     bool imageHttpsOnly = true,
     bool autoRegister = true,
+    bool imageFirst = true,
   }) {
     // Repeat and concurrent calls share the in-flight (or finished) future. A
     // failure clears it so a retry can run again.
@@ -154,6 +159,7 @@ class PushNotifications {
       imageHttpsOnly: imageHttpsOnly,
       onBackgroundMessage: onBackgroundMessage,
       autoRegister: autoRegister,
+      imageFirst: imageFirst,
     );
     _initFuture = f;
     f.catchError((Object _) {
@@ -180,6 +186,7 @@ class PushNotifications {
     required bool imageHttpsOnly,
     required BackgroundMessageHook? onBackgroundMessage,
     required bool autoRegister,
+    required bool imageFirst,
   }) async {
     final list = channels.isEmpty
         ? [PushChannel(id: defaultChannelId, name: 'General')]
@@ -231,7 +238,7 @@ class PushNotifications {
         onTap: _onLocalTap,
         onBackgroundTap: pushLocalBackgroundTap,
       ),
-      _saveBackgroundConfig(imageHttpsOnly, onBackgroundMessage),
+      _saveBackgroundConfig(imageHttpsOnly, imageFirst, onBackgroundMessage),
     ]);
     if (isIOS) {
       await _messaging.setForegroundPresentation(
@@ -285,6 +292,7 @@ class PushNotifications {
 
   Future<void> _saveBackgroundConfig(
     bool imageHttpsOnly,
+    bool imageFirst,
     BackgroundMessageHook? hook,
   ) async {
     int? handle;
@@ -307,6 +315,7 @@ class PushNotifications {
         imageHttpsOnly: imageHttpsOnly,
         autoIncrementOnPush: _badge.autoIncrementOnPush,
         autoClearOnForeground: _badge.autoClearOnForeground,
+        imageFirst: imageFirst,
         hookHandle: handle,
       ),
     );
@@ -714,6 +723,12 @@ class PushNotifications {
       while (_displayed.length > _displayedCapacity) {
         _displayed.remove(_displayed.first);
       }
+      // Recorded natively too, so a redelivery after the process restarted (or
+      // one the background handler already handled) is still recognized.
+      if (!await _claimNative(id)) {
+        debugPrint('fl_push_notifications: duplicate message $id ignored');
+        return;
+      }
     }
     final m = await _withLocalizedText(
       _fromRemote(rm, PushAppState.foreground),
@@ -728,6 +743,17 @@ class PushNotifications {
     // Extension ran), so it is not shown again here. A data-only message gets
     // no OS presentation, so the plugin posts it natively.
     if (rm.notification == null) await _displayNativeIOS(m);
+  }
+
+  /// False when the native store has seen [id] before; true when it has not or
+  /// cannot be reached (the in-memory set then is the only guard).
+  Future<bool> _claimNative(String id) async {
+    try {
+      return await _host.claimMessageId(id);
+    } catch (e) {
+      debugPrint('fl_push_notifications: claimMessageId failed: $e');
+      return true;
+    }
   }
 
   Future<void> _displayNativeIOS(PushMessage m) async {

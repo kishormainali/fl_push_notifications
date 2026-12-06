@@ -189,6 +189,24 @@ class FakeHostApi extends PushHostApi {
   final savedConfigs = <BackgroundConfigMsg>[];
   BackgroundConfigMsg? storedConfig;
   final shownNotifications = <NotificationContent>[];
+
+  /// Natively remembered message ids; share one instance between hosts to
+  /// model a process restart.
+  Set<String> claimedIds = <String>{};
+  bool failClaim = false;
+  final releasedIds = <String>[];
+  @override
+  Future<bool> claimMessageId(String id) async {
+    if (failClaim) throw StateError('claim failed');
+    return claimedIds.add(id);
+  }
+
+  @override
+  Future<void> releaseMessageId(String id) async {
+    releasedIds.add(id);
+    claimedIds.remove(id);
+  }
+
   int badgeIncrements = 0;
   bool failShow = false;
 

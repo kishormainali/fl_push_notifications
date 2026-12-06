@@ -58,6 +58,7 @@ void main() {
     String imageKey = 'image',
     String titleKey = 'title',
     String bodyKey = 'body',
+    bool imageFirst = true,
   }) async {
     final p = build(isIOS: isIOS);
     await p.init(
@@ -68,6 +69,7 @@ void main() {
       showForegroundNotifications: show,
       channels: channels ?? [PushChannel(id: 'default', name: 'General')],
       defaultChannelId: defaultId,
+      imageFirst: imageFirst,
     );
     if (ready) p.markReady();
     await pump();
@@ -772,6 +774,37 @@ void main() {
     await pump();
     expect(local.shown, hasLength(1));
     expect(emitted, hasLength(1));
+  });
+
+  test('an id the native store already saw is not displayed', () async {
+    host.claimedIds.add('seen-before');
+    final p = await started();
+    final emitted = <PushMessage>[];
+    p.onForegroundMessage.listen(emitted.add);
+    msg.onMessageCtl.add(rm('seen-before'));
+    msg.onMessageCtl.add(rm('fresh-one'));
+    await pump();
+    expect(local.shown.map((s) => s.$1.id), ['fresh-one']);
+    expect(emitted.map((m) => m.id), ['fresh-one']);
+  });
+
+  test('foreground display still works when the native store fails', () async {
+    host.failClaim = true;
+    await started();
+    msg.onMessageCtl.add(rm('x1'));
+    msg.onMessageCtl.add(rm('x1'));
+    await pump();
+    expect(local.shown, hasLength(1));
+  });
+
+  test('init saves imageFirst in the background config', () async {
+    await started();
+    expect(host.savedConfigs.single.imageFirst, isTrue);
+  });
+
+  test('init(imageFirst: false) is saved for the native side', () async {
+    await started(imageFirst: false);
+    expect(host.savedConfigs.single.imageFirst, isFalse);
   });
 
   test(

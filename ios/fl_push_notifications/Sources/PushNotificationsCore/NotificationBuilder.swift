@@ -30,11 +30,13 @@ public struct NotificationSpec {
   /// Notifications with the same key share a thread (grouped in the list).
   public var groupKey: String?
   public var actions: [NotificationActionSpec]
+  /// No sound: for the update of a notification that already made one.
+  public var silent: Bool
 
   public init(
     id: Int64, title: String?, body: String?, channelId: String, data: [String: String?],
     imageUrl: String?, badge: Int?, messageId: String?, imageFile: URL?,
-    groupKey: String? = nil, actions: [NotificationActionSpec] = []
+    groupKey: String? = nil, actions: [NotificationActionSpec] = [], silent: Bool = false
   ) {
     self.id = id
     self.title = title
@@ -47,6 +49,7 @@ public struct NotificationSpec {
     self.imageFile = imageFile
     self.groupKey = groupKey
     self.actions = actions
+    self.silent = silent
   }
 }
 
@@ -62,7 +65,7 @@ public enum NotificationBuilder {
     if let t = spec.title { c.title = t }
     if let b = spec.body { c.body = b }
     if let badge = spec.badge { c.badge = NSNumber(value: max(0, badge)) }
-    c.sound = .default
+    c.sound = spec.silent ? nil : .default
     c.threadIdentifier = (spec.groupKey?.isEmpty == false) ? spec.groupKey! : spec.channelId
     c.categoryIdentifier = NotificationCategories.identifier(for: spec.actions)
     c.userInfo = [payloadKey: payloadJSON(spec)]

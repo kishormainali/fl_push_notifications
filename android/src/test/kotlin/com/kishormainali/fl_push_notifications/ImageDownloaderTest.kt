@@ -72,14 +72,31 @@ class ImageDownloaderTest {
         downloader.download("$base$path", timeoutMs, maxBytes, httpsOnly = false)
 
     @Test
-    fun `success writes the image to a cached file keyed by url`() {
+    fun `success writes the image to its own file with no url cache`() {
         val f = assertNotNull(get("/ok"))
         assertTrue(f.exists())
         assertEquals(cacheDir.canonicalPath, f.parentFile.canonicalPath)
         assertContentEquals(image, f.readBytes())
-        // Second call is a cache hit.
-        assertEquals(f.canonicalPath, assertNotNull(get("/ok")).canonicalPath)
-        assertEquals(1, hits)
+        // The same url is downloaded again into a different file.
+        val g = assertNotNull(get("/ok"))
+        assertTrue(f.canonicalPath != g.canonicalPath)
+        assertEquals(2, hits)
+        // Deleting one result (as the caller does after decoding) leaves the other.
+        f.delete()
+        assertContentEquals(image, g.readBytes())
+    }
+
+    @Test
+    fun `stale leftovers are swept on the next download but fresh files stay`() {
+        val old = File(cacheDir, "push_notifications_img_old.img").apply { writeBytes(image) }
+        old.setLastModified(System.currentTimeMillis() - 2 * ImageDownloader.STALE_AFTER_MS)
+        val fresh = File(cacheDir, "push_notifications_img_fresh.img").apply { writeBytes(image) }
+        val other = File(cacheDir, "unrelated.txt").apply { writeText("x") }
+        other.setLastModified(0)
+        assertNotNull(get("/ok"))
+        assertFalse(old.exists(), "stale file swept")
+        assertTrue(fresh.exists(), "fresh file kept")
+        assertTrue(other.exists(), "foreign files untouched")
     }
 
     @Test

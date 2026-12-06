@@ -172,9 +172,17 @@ thread. Swipe one away with the app running: `onDismiss` emits it.
 - [ ] **[DEFERRED RISK]** Android big-picture rendering (collapsed and expanded):
       collapsed shows a sharp thumbnail large icon; expanded shows the picture
       once (no repeated large icon).
-- [ ] **[DEFERRED RISK]** iOS image cache pruning: after more than 50 distinct
-      image pushes, `<tmp>/push_notifications_images` holds at most 50 files;
-      an image URL that returns an HTML page shows text-only and leaves no file.
+- [ ] **[DEFERRED RISK]** Image files are removed after posting: after several
+      image pushes, `cache/push_notifications_images` (Android) and
+      `<tmp>/push_notifications_images` (iOS) hold no leftover files; an image
+      URL that returns an HTML page shows text-only and leaves no file.
+- [ ] **[DEFERRED RISK]** Redelivery after process death: send a data-only push,
+      force-stop the app, redeliver the same `messageId` (resend with the same
+      id from a test script): shown once, badge counted once.
+- [ ] **[DEFERRED RISK]** `imageFirst: false` with a slow image (use a URL that
+      takes ~8 s): the text appears immediately, the picture arrives later as
+      an update with no second sound or vibration. On iOS check that the banner
+      does not play again and the notification list shows one entry.
 - [ ] **[DEFERRED RISK]** Channel group (`groupId`) appears in system settings.
 - [ ] **[DEFERRED RISK]** Repeated id replaces the existing notification on both
       platforms.

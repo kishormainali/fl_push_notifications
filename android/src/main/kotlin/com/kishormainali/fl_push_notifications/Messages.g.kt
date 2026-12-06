@@ -415,6 +415,11 @@ data class BackgroundConfigMsg (
   val imageHttpsOnly: Boolean,
   val autoIncrementOnPush: Boolean,
   val autoClearOnForeground: Boolean,
+  /**
+   * When true the notification waits for its image; when false the text is
+   * posted at once and the same notification is updated with the image.
+   */
+  val imageFirst: Boolean,
   val hookHandle: Long? = null
 )
  {
@@ -428,8 +433,9 @@ data class BackgroundConfigMsg (
       val imageHttpsOnly = pigeonVar_list[5] as Boolean
       val autoIncrementOnPush = pigeonVar_list[6] as Boolean
       val autoClearOnForeground = pigeonVar_list[7] as Boolean
-      val hookHandle = pigeonVar_list[8] as Long?
-      return BackgroundConfigMsg(defaultChannelId, channelKey, imageKey, titleKey, bodyKey, imageHttpsOnly, autoIncrementOnPush, autoClearOnForeground, hookHandle)
+      val imageFirst = pigeonVar_list[8] as Boolean
+      val hookHandle = pigeonVar_list[9] as Long?
+      return BackgroundConfigMsg(defaultChannelId, channelKey, imageKey, titleKey, bodyKey, imageHttpsOnly, autoIncrementOnPush, autoClearOnForeground, imageFirst, hookHandle)
     }
   }
   fun toList(): List<Any?> {
@@ -442,6 +448,7 @@ data class BackgroundConfigMsg (
       imageHttpsOnly,
       autoIncrementOnPush,
       autoClearOnForeground,
+      imageFirst,
       hookHandle,
     )
   }
@@ -453,7 +460,7 @@ data class BackgroundConfigMsg (
       return true
     }
     val other = other as BackgroundConfigMsg
-    return MessagesPigeonUtils.deepEquals(this.defaultChannelId, other.defaultChannelId) && MessagesPigeonUtils.deepEquals(this.channelKey, other.channelKey) && MessagesPigeonUtils.deepEquals(this.imageKey, other.imageKey) && MessagesPigeonUtils.deepEquals(this.titleKey, other.titleKey) && MessagesPigeonUtils.deepEquals(this.bodyKey, other.bodyKey) && MessagesPigeonUtils.deepEquals(this.imageHttpsOnly, other.imageHttpsOnly) && MessagesPigeonUtils.deepEquals(this.autoIncrementOnPush, other.autoIncrementOnPush) && MessagesPigeonUtils.deepEquals(this.autoClearOnForeground, other.autoClearOnForeground) && MessagesPigeonUtils.deepEquals(this.hookHandle, other.hookHandle)
+    return MessagesPigeonUtils.deepEquals(this.defaultChannelId, other.defaultChannelId) && MessagesPigeonUtils.deepEquals(this.channelKey, other.channelKey) && MessagesPigeonUtils.deepEquals(this.imageKey, other.imageKey) && MessagesPigeonUtils.deepEquals(this.titleKey, other.titleKey) && MessagesPigeonUtils.deepEquals(this.bodyKey, other.bodyKey) && MessagesPigeonUtils.deepEquals(this.imageHttpsOnly, other.imageHttpsOnly) && MessagesPigeonUtils.deepEquals(this.autoIncrementOnPush, other.autoIncrementOnPush) && MessagesPigeonUtils.deepEquals(this.autoClearOnForeground, other.autoClearOnForeground) && MessagesPigeonUtils.deepEquals(this.imageFirst, other.imageFirst) && MessagesPigeonUtils.deepEquals(this.hookHandle, other.hookHandle)
   }
 
   override fun hashCode(): Int {
@@ -466,11 +473,12 @@ data class BackgroundConfigMsg (
     result = 31 * result + MessagesPigeonUtils.deepHash(this.imageHttpsOnly)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.autoIncrementOnPush)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.autoClearOnForeground)
+    result = 31 * result + MessagesPigeonUtils.deepHash(this.imageFirst)
     result = 31 * result + MessagesPigeonUtils.deepHash(this.hookHandle)
     return result
   }
   override fun toString(): String {
-    return "BackgroundConfigMsg(defaultChannelId=$defaultChannelId, channelKey=$channelKey, imageKey=$imageKey, titleKey=$titleKey, bodyKey=$bodyKey, imageHttpsOnly=$imageHttpsOnly, autoIncrementOnPush=$autoIncrementOnPush, autoClearOnForeground=$autoClearOnForeground, hookHandle=$hookHandle)"
+    return "BackgroundConfigMsg(defaultChannelId=$defaultChannelId, channelKey=$channelKey, imageKey=$imageKey, titleKey=$titleKey, bodyKey=$bodyKey, imageHttpsOnly=$imageHttpsOnly, autoIncrementOnPush=$autoIncrementOnPush, autoClearOnForeground=$autoClearOnForeground, imageFirst=$imageFirst, hookHandle=$hookHandle)"
   }
 }
 private open class MessagesPigeonCodec : StandardMessageCodec() {
@@ -546,6 +554,14 @@ interface PushHostApi {
   fun saveBackgroundConfig(config: BackgroundConfigMsg)
   fun loadBackgroundConfig(): BackgroundConfigMsg?
   fun consumeLaunchPayload(): String?
+  /**
+   * Records [id] as handled. Returns false when it was already recorded
+   * (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+   * Shared by every engine and survives process restarts.
+   */
+  fun claimMessageId(id: String): Boolean
+  /** Forgets [id] again, so a redelivery can be handled after a failed show. */
+  fun releaseMessageId(id: String)
   /**
    * Looks up the app string named [key] (an Android string resource, or an
    * iOS `Localizable.strings` entry) and formats [args] into it. Returns
@@ -751,6 +767,41 @@ interface PushHostApi {
           channel.setMessageHandler { _, reply ->
             val wrapped: List<Any?> = try {
               listOf(api.consumeLaunchPayload())
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.fl_push_notifications.PushHostApi.claimMessageId$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              listOf(api.claimMessageId(idArg))
+            } catch (exception: Throwable) {
+              MessagesPigeonUtils.wrapError(exception)
+            }
+            reply.reply(wrapped)
+          }
+        } else {
+          channel.setMessageHandler(null)
+        }
+      }
+      run {
+        val channel = BasicMessageChannel<Any?>(binaryMessenger, "dev.flutter.pigeon.fl_push_notifications.PushHostApi.releaseMessageId$separatedMessageChannelSuffix", codec)
+        if (api != null) {
+          channel.setMessageHandler { message, reply ->
+            val args = message as List<Any?>
+            val idArg = args[0] as String
+            val wrapped: List<Any?> = try {
+              api.releaseMessageId(idArg)
+              listOf(null)
             } catch (exception: Throwable) {
               MessagesPigeonUtils.wrapError(exception)
             }

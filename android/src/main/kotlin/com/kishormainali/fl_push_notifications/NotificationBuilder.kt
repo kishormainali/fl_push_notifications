@@ -31,6 +31,8 @@ data class NotificationPlan(
     val clearBigLargeIcon: Boolean = false,
     val groupKey: String? = null,
     val actions: List<PlannedAction> = emptyList(),
+    /** An update of an already posted notification: it must not sound or vibrate again. */
+    val alertOnce: Boolean = false,
 )
 
 object NotificationPlanner {
@@ -39,6 +41,7 @@ object NotificationPlanner {
         hasBitmap: Boolean,
         channelExists: (String) -> Boolean,
         defaultChannelId: String?,
+        update: Boolean = false,
     ): NotificationPlan {
         val channelId = resolveChannel(content.channelId, channelExists, defaultChannelId)
         val style = when {
@@ -60,6 +63,7 @@ object NotificationPlanner {
             actions = content.actions.map {
                 PlannedAction(it.id, it.title, payloadJson(content, channelId, it.id))
             },
+            alertOnce = update,
         )
     }
 
@@ -182,8 +186,10 @@ object NotificationBuilder {
         bitmap: Bitmap?,
         channelExists: (String) -> Boolean = { true },
         defaultChannelId: String? = null,
+        /** True when replacing the same notification already shown without its image. */
+        update: Boolean = false,
     ): Notification {
-        val plan = NotificationPlanner.plan(content, bitmap != null, channelExists, defaultChannelId)
+        val plan = NotificationPlanner.plan(content, bitmap != null, channelExists, defaultChannelId, update)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(context, plan.channelId)
         } else {
@@ -194,6 +200,7 @@ object NotificationBuilder {
             .setContentTitle(plan.title)
             .setContentText(plan.body)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(plan.alertOnce)
         plan.number?.let { b.setNumber(it) }
         when (plan.style) {
             NotificationStyleKind.BIG_PICTURE -> {

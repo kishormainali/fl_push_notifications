@@ -112,4 +112,16 @@ final class BadgeHandlerTests: XCTestCase {
     XCTAssertEqual(h.storedCount(), 0)
     XCTAssertEqual(applier.applied.last, 0)
   }
+
+  private struct NoopApplier: BadgeApplier {
+    func apply(_ count: Int) {}
+  }
+
+  func testConcurrentIncrementsFromSeparateHandlersAllCount() {
+    // One handler per "engine", all over the same defaults.
+    DispatchQueue.concurrentPerform(iterations: 200) { _ in
+      _ = BadgeHandler(defaults: defaults, applier: NoopApplier()).incrementBadge()
+    }
+    XCTAssertEqual(BadgeHandler(defaults: defaults, applier: NoopApplier()).storedCount(), 200)
+  }
 }

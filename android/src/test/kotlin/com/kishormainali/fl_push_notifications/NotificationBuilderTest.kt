@@ -34,8 +34,8 @@ private fun content(
     actions = actions,
 )
 
-private fun cfg(httpsOnly: Boolean = true, defaultChannel: String = "default") =
-    BackgroundConfigMsg(defaultChannel, "channel_id", "image", "title", "body", httpsOnly, false, false, null)
+private fun cfg(httpsOnly: Boolean = true, defaultChannel: String = "default", imageFirst: Boolean = true) =
+    BackgroundConfigMsg(defaultChannel, "channel_id", "image", "title", "body", httpsOnly, false, false, imageFirst, null)
 
 class NotificationPlannerTest {
     private val known = setOf("default", "chat")
@@ -101,6 +101,14 @@ class NotificationPlannerTest {
     }
 
     @Test
+    fun `an update alerts only once and a first post does not`() {
+        assertTrue(plan(content(), hasBitmap = true).alertOnce.not())
+        assertTrue(
+            NotificationPlanner.plan(content(), true, { it in known }, "default", update = true).alertOnce,
+        )
+    }
+
+    @Test
     fun `payload JSON contains the contract fields`() {
         val p = plan(content(channelId = "nope", imageUrl = "https://i/x.png", style = ImageStyle.BIG_PICTURE)).payload
         assertEquals(
@@ -159,6 +167,56 @@ class LargeIconScalerTest {
     }
 }
 
+class NotificationPresenterTextFirstTest {
+    private val events = mutableListOf<String>()
+
+    private fun presenter(
+        image: String? = "bitmap",
+        loadThrows: Boolean = false,
+        failImagePost: Boolean = false,
+    ) = NotificationPresenter<String>(
+        config = { cfg(imageFirst = false) },
+        loadImage = { _, _ ->
+            events += "load"
+            if (loadThrows) error("boom")
+            image
+        },
+        build = { _, img, update -> events += "build:${img ?: "text"}:update=$update"; Notification() },
+        canPost = { true },
+        notifier = { id, _ ->
+            if (failImagePost && events.last().startsWith("build:bitmap")) throw IllegalArgumentException("binder")
+            events += "post:$id"
+        },
+    )
+
+    private val withImage = content(id = 9, imageUrl = "https://i/x", style = ImageStyle.BIG_PICTURE)
+
+    @Test
+    fun `text is posted before the image is loaded, then updated once`() = runBlocking {
+        presenter().show(withImage)
+        assertEquals(
+            listOf("build:text:update=false", "post:9", "load", "build:bitmap:update=true", "post:9"),
+            events,
+        )
+    }
+
+    @Test
+    fun `failed or missing image leaves just the text notification`() = runBlocking {
+        presenter(image = null).show(withImage)
+        presenter(loadThrows = true).show(withImage)
+        presenter(failImagePost = true).show(withImage)
+        // One text post per scenario; the image update never replaced it.
+        assertEquals(3, events.count { it == "post:9" })
+        assertEquals(0, events.count { it == "build:text:update=true" })
+    }
+
+    @Test
+    fun `a notification without an image is posted once and never loads`() = runBlocking {
+        presenter().show(content(id = 4))
+        assertEquals(listOf("build:text:update=false", "post:4"), events)
+    }
+}
+
 class NotificationPresenterTest {
     private val posted = mutableListOf<Int>()
     private val built = mutableListOf<Pair<NotificationContent, String?>>()
@@ -176,7 +234,7 @@ class NotificationPresenterTest {
             if (loadThrows) error("boom")
             image
         },
-        build = { c, img -> built += c to img; Notification() },
+        build = { c, img, _ -> built += c to img; Notification() },
         canPost = { canPost },
         notifier = { id, _ -> posted += id },
     )
@@ -228,7 +286,7 @@ class NotificationPresenterTest {
         val p = NotificationPresenter<String>(
             config = { null },
             loadImage = { _, _ -> null },
-            build = { _, _ -> Notification() },
+            build = { _, _, _ -> Notification() },
             canPost = { true },
             notifier = { _, _ -> throw SecurityException("denied") },
         )
@@ -240,7 +298,7 @@ class NotificationPresenterTest {
         val p = NotificationPresenter<String>(
             config = { null },
             loadImage = { _, _ -> throw CancellationException("cancelled") },
-            build = { c, img -> built += c to img; Notification() },
+            build = { c, img, _ -> built += c to img; Notification() },
             canPost = { true },
             notifier = { id, _ -> posted += id },
         )
@@ -255,7 +313,7 @@ class NotificationPresenterTest {
         val p = NotificationPresenter<String>(
             config = { null },
             loadImage = { _, _ -> "bitmap" },
-            build = { c, img ->
+            build = { c, img, _ ->
                 built += c to img
                 if (img != null) error("bitmap too large")
                 Notification()
@@ -274,7 +332,7 @@ class NotificationPresenterTest {
         val p = NotificationPresenter<String>(
             config = { null },
             loadImage = { _, _ -> "bitmap" },
-            build = { c, img -> built += c to img; Notification() },
+            build = { c, img, _ -> built += c to img; Notification() },
             canPost = { true },
             notifier = { id, _ ->
                 withImage += built.last().second != null
@@ -293,7 +351,7 @@ class NotificationPresenterTest {
         val p = NotificationPresenter<String>(
             config = { null },
             loadImage = { _, _ -> null },
-            build = { _, _ -> builds++; error("broken") },
+            build = { _, _, _ -> builds++; error("broken") },
             canPost = { true },
             notifier = { id, _ -> posted += id },
         )

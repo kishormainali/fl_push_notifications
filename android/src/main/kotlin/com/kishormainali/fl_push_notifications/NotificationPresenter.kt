@@ -8,11 +8,17 @@ import kotlinx.coroutines.CancellationException
  * `showNotification` flow: optionally download the image, build, post.
  * [I] is the decoded image type (Bitmap in production). An image failure
  * never blocks the notification; it is shown text-only instead.
+ *
+ * With `imageFirst` (the default) the text waits for the image. Without it
+ * the text is posted at once and the same notification id is then replaced
+ * by one with the picture (alerting only once); if the image never arrives
+ * the text notification simply stays.
  */
 class NotificationPresenter<I : Any>(
     private val config: () -> BackgroundConfigMsg?,
     private val loadImage: suspend (url: String, httpsOnly: Boolean) -> I?,
-    private val build: (NotificationContent, I?) -> Notification,
+    /** Builds the notification; `update` is true when it replaces a text-only post of the same id. */
+    private val build: (NotificationContent, I?, update: Boolean) -> Notification,
     private val canPost: () -> Boolean,
     private val notifier: (id: Int, notification: Notification) -> Unit,
     /** Builds the group summary for a notification with a group key. */
@@ -24,21 +30,28 @@ class NotificationPresenter<I : Any>(
             return
         }
         val url = content.imageUrl
-        val image = if (content.imageStyle == ImageStyle.BIG_PICTURE && !url.isNullOrEmpty()) {
+        val wantsImage = content.imageStyle == ImageStyle.BIG_PICTURE && !url.isNullOrEmpty()
+        if (!wantsImage) return post(content, null, update = false)
+
+        val cfg = config()
+        if (cfg?.imageFirst == false) {
+            post(content, null, update = false)
+            val image = load(url!!, cfg.imageHttpsOnly) ?: return
             try {
-                loadImage(url, config()?.imageHttpsOnly ?: true)
+                post(content, image, update = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "image load failed, showing text-only: $e")
-                null
+                // The text notification is already on screen.
+                Log.w(TAG, "adding the image failed, keeping the text notification: $e")
             }
-        } else {
-            null
+            return
         }
+
+        val image = load(url!!, cfg?.imageHttpsOnly ?: true)
         if (image != null) {
             try {
-                post(content, image)
+                post(content, image, update = false)
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -48,11 +61,20 @@ class NotificationPresenter<I : Any>(
                 Log.w(TAG, "notification with image failed, retrying text-only: $e")
             }
         }
-        post(content, null)
+        post(content, null, update = false)
     }
 
-    private fun post(content: NotificationContent, image: I?) {
-        val notification = build(content, image)
+    private suspend fun load(url: String, httpsOnly: Boolean): I? = try {
+        loadImage(url, httpsOnly)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "image load failed, showing text-only: $e")
+        null
+    }
+
+    private fun post(content: NotificationContent, image: I?, update: Boolean) {
+        val notification = build(content, image, update)
         try {
             // Same id replaces the existing notification instead of stacking.
             notifier(content.id.toInt(), notification)

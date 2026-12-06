@@ -24,6 +24,10 @@ public final class BadgeHandler {
   /// engines through the same defaults.
   static let setAtKey = "push_notifications.badgeSetAt"
 
+  /// Serializes set/increment across every handler (one per engine) over the
+  /// same defaults; an increment is a read-modify-write.
+  private static let lock = NSRecursiveLock()
+
   private let defaults: UserDefaults
   private let applier: BadgeApplier
   private let reader: BadgeReader?
@@ -61,6 +65,8 @@ public final class BadgeHandler {
   public func storedCount() -> Int64 { Int64(defaults.integer(forKey: Self.countKey)) }
 
   public func setBadgeCount(_ count: Int64) {
+    Self.lock.lock()
+    defer { Self.lock.unlock() }
     let c = Int(max(0, min(count, Int64(Int32.max))))
     defaults.set(c, forKey: Self.countKey)
     defaults.set(now().timeIntervalSince1970, forKey: Self.setAtKey)
@@ -70,6 +76,8 @@ public final class BadgeHandler {
   public func clearBadge() { setBadgeCount(0) }
 
   public func incrementBadge() -> Int64 {
+    Self.lock.lock()
+    defer { Self.lock.unlock() }
     let next = getBadgeCount() + 1
     setBadgeCount(next)
     return next

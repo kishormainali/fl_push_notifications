@@ -18,6 +18,7 @@ BackgroundConfigMsg cfg({bool inc = false, int? hook}) => BackgroundConfigMsg(
   imageHttpsOnly: true,
   autoIncrementOnPush: inc,
   autoClearOnForeground: false,
+  imageFirst: true,
   hookHandle: hook,
 );
 
@@ -110,6 +111,7 @@ void main() {
       imageHttpsOnly: true,
       autoIncrementOnPush: false,
       autoClearOnForeground: false,
+      imageFirst: true,
     );
     await run(
       const RemoteMessage(
@@ -218,19 +220,78 @@ void main() {
       expect(host.shownNotifications, isEmpty);
     });
 
+    test('a duplicate neither increments the badge nor shows again', () async {
+      host.storedConfig = cfg(inc: true);
+      const m = RemoteMessage(messageId: 'nb5', data: {'title': 'a'});
+      await run(m, platform: TargetPlatform.iOS);
+      await run(m, platform: TargetPlatform.iOS);
+      expect(host.badgeIncrements, 1);
+      expect(host.shownNotifications, hasLength(1));
+      expect(host.shownNotifications.single.badge, 1);
+      expect(host.hostCalls, ['increment', 'show']);
+    });
+  });
+
+  group('persistent duplicate guard', () {
     test(
-      'duplicate increments again (as before) but is not shown again',
+      'a redelivery after the isolate restarted is still a duplicate',
       () async {
         host.storedConfig = cfg(inc: true);
-        const m = RemoteMessage(messageId: 'nb5', data: {'title': 'a'});
-        await run(m, platform: TargetPlatform.iOS);
-        await run(m, platform: TargetPlatform.iOS);
-        expect(host.badgeIncrements, 2);
+        const m = RemoteMessage(messageId: 'p1', data: {'title': 'a'});
+        await run(m);
+        // A new background isolate: empty memory, same native store.
+        resetBackgroundHandlerState();
+        await run(m);
         expect(host.shownNotifications, hasLength(1));
-        expect(host.shownNotifications.single.badge, 1);
-        expect(host.hostCalls, ['increment', 'show', 'increment']);
+        expect(host.badgeIncrements, 1);
       },
     );
+
+    test('the user hook still runs for a duplicate', () async {
+      host.storedConfig = cfg(hook: 7);
+      const m = RemoteMessage(messageId: 'p2', data: {'title': 'a'});
+      var hooks = 0;
+      await run(m, hook: (_) async => hooks++);
+      resetBackgroundHandlerState();
+      await run(m, hook: (_) async => hooks++);
+      expect(host.shownNotifications, hasLength(1));
+      expect(hooks, 2);
+    });
+
+    test('a failed show releases the id so a redelivery shows', () async {
+      const m = RemoteMessage(messageId: 'p3', data: {'title': 'a'});
+      host.failShow = true;
+      await run(m);
+      expect(host.releasedIds, ['p3']);
+      host.failShow = false;
+      resetBackgroundHandlerState();
+      await run(m);
+      expect(host.shownNotifications, hasLength(1));
+    });
+
+    test(
+      'an unreachable native store falls back to the in-memory guard',
+      () async {
+        host.failClaim = true;
+        const m = RemoteMessage(messageId: 'p4', data: {'title': 'a'});
+        await run(m);
+        await run(m);
+        expect(host.shownNotifications, hasLength(1));
+      },
+    );
+
+    test('a notification-block message is recorded without showing', () async {
+      host.storedConfig = cfg(inc: true);
+      const m = RemoteMessage(
+        messageId: 'p5',
+        notification: RemoteNotification(title: 'T'),
+      );
+      await run(m);
+      resetBackgroundHandlerState();
+      await run(m);
+      expect(host.badgeIncrements, 1);
+      expect(host.shownNotifications, isEmpty);
+    });
   });
 
   test('buildNativeContent passes an optional badge through', () {

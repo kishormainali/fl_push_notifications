@@ -1,3 +1,22 @@
+## 0.3.0 (unreleased)
+
+* Fix: a message id is now remembered natively (last 100 ids, 24 hours,
+  shared by every engine and surviving process restarts). A push redelivered
+  after the app was killed is no longer shown twice, and a duplicate no longer
+  increments the badge (before, duplicates did). The user's background hook
+  still runs for a duplicate. Pigeon: `PushHostApi` gains `claimMessageId` and
+  `releaseMessageId`.
+* Fix: badge increments are atomic across the main and background engines on
+  Android and iOS (they could lose counts).
+* Images are no longer cached. Each download uses its own temp file that is
+  deleted right after the notification is posted (leftovers are swept after an
+  hour). This stops the unbounded Android image cache and drops the iOS
+  50-file / 7-day cache.
+* New: `init(imageFirst: false)` posts a notification's text immediately and
+  replaces it with the picture version when the image arrives, without
+  sounding again; the default (`true`) keeps waiting for the image. Pigeon:
+  `BackgroundConfigMsg` gains `imageFirst`.
+
 ## 0.2.0
 
 * New: `PushNotifications.show(PushNotification)` posts a notification from app

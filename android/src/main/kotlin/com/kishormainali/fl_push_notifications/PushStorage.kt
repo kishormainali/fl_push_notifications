@@ -50,6 +50,9 @@ class SharedPreferencesStore(context: Context) : KeyValueStore {
 
 /** Persists the background config and the last launch-tap ids. */
 class PushStorage(private val store: KeyValueStore) {
+    /** Recently handled message ids, shared by every engine. */
+    val messageIds = MessageDedupe(store)
+
     fun getLastLaunchId(): String? = store.getString(KEY_LAST_LAUNCH_ID)
 
     fun setLastLaunchId(id: String) = store.putAll(mapOf(KEY_LAST_LAUNCH_ID to id))
@@ -64,6 +67,7 @@ class PushStorage(private val store: KeyValueStore) {
             CFG + "imageHttpsOnly" to c.imageHttpsOnly,
             CFG + "autoIncrementOnPush" to c.autoIncrementOnPush,
             CFG + "autoClearOnForeground" to c.autoClearOnForeground,
+            CFG + "imageFirst" to c.imageFirst,
             CFG + "hookHandle" to c.hookHandle,
         ),
     )
@@ -80,6 +84,8 @@ class PushStorage(private val store: KeyValueStore) {
             imageHttpsOnly = b("imageHttpsOnly") ?: return null,
             autoIncrementOnPush = b("autoIncrementOnPush") ?: return null,
             autoClearOnForeground = b("autoClearOnForeground") ?: return null,
+            // Absent in a config saved by an older version: its behavior.
+            imageFirst = b("imageFirst") ?: true,
             hookHandle = store.getLong(CFG + "hookHandle"),
         )
     }

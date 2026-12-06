@@ -51,11 +51,19 @@ class PushNotificationsPlugin : FlutterPlugin, ActivityAware, PluginRegistry.New
             config = { storage.loadBackgroundConfig() },
             loadImage = { url, httpsOnly ->
                 withContext(Dispatchers.IO) {
-                    downloader.download(url, IMAGE_TIMEOUT_MS, IMAGE_MAX_BYTES, httpsOnly)?.let(::decode)
+                    // The decoded bitmap is all the notification needs: the file
+                    // is deleted at once instead of being kept as a cache.
+                    downloader.download(url, IMAGE_TIMEOUT_MS, IMAGE_MAX_BYTES, httpsOnly)?.let { file ->
+                        try {
+                            decode(file)
+                        } finally {
+                            file.delete()
+                        }
+                    }
                 }
             },
-            build = { c, bitmap ->
-                NotificationBuilder.build(context, c, bitmap, channels::exists, defaultChannel())
+            build = { c, bitmap, update ->
+                NotificationBuilder.build(context, c, bitmap, channels::exists, defaultChannel(), update)
             },
             canPost = { canPost(context) },
             notifier = { id, n -> nm.notify(id, n) },

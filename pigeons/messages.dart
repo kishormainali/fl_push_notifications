@@ -83,6 +83,7 @@ class BackgroundConfigMsg {
     required this.imageHttpsOnly,
     required this.autoIncrementOnPush,
     required this.autoClearOnForeground,
+    required this.imageFirst,
     this.hookHandle,
   });
 
@@ -94,6 +95,10 @@ class BackgroundConfigMsg {
   bool imageHttpsOnly;
   bool autoIncrementOnPush;
   bool autoClearOnForeground;
+
+  /// When true the notification waits for its image; when false the text is
+  /// posted at once and the same notification is updated with the image.
+  bool imageFirst;
   int? hookHandle;
 }
 
@@ -111,6 +116,14 @@ abstract class PushHostApi {
   void saveBackgroundConfig(BackgroundConfigMsg config);
   BackgroundConfigMsg? loadBackgroundConfig();
   String? consumeLaunchPayload();
+
+  /// Records [id] as handled. Returns false when it was already recorded
+  /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+  /// Shared by every engine and survives process restarts.
+  bool claimMessageId(String id);
+
+  /// Forgets [id] again, so a redelivery can be handled after a failed show.
+  void releaseMessageId(String id);
 
   /// Looks up the app string named [key] (an Android string resource, or an
   /// iOS `Localizable.strings` entry) and formats [args] into it. Returns

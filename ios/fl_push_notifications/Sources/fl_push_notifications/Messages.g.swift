@@ -402,6 +402,9 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
   var imageHttpsOnly: Bool
   var autoIncrementOnPush: Bool
   var autoClearOnForeground: Bool
+  /// When true the notification waits for its image; when false the text is
+  /// posted at once and the same notification is updated with the image.
+  var imageFirst: Bool
   var hookHandle: Int64? = nil
 
 
@@ -415,7 +418,8 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     let imageHttpsOnly = pigeonVar_list[5] as! Bool
     let autoIncrementOnPush = pigeonVar_list[6] as! Bool
     let autoClearOnForeground = pigeonVar_list[7] as! Bool
-    let hookHandle: Int64? = nilOrValue(pigeonVar_list[8])
+    let imageFirst = pigeonVar_list[8] as! Bool
+    let hookHandle: Int64? = nilOrValue(pigeonVar_list[9])
 
     return BackgroundConfigMsg(
       defaultChannelId: defaultChannelId,
@@ -426,6 +430,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
       imageHttpsOnly: imageHttpsOnly,
       autoIncrementOnPush: autoIncrementOnPush,
       autoClearOnForeground: autoClearOnForeground,
+      imageFirst: imageFirst,
       hookHandle: hookHandle
     )
   }
@@ -439,6 +444,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
       imageHttpsOnly,
       autoIncrementOnPush,
       autoClearOnForeground,
+      imageFirst,
       hookHandle,
     ]
   }
@@ -446,7 +452,7 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     if Swift.type(of: lhs) != Swift.type(of: rhs) {
       return false
     }
-    return MessagesPigeonInternal.deepEquals(lhs.defaultChannelId, rhs.defaultChannelId) && MessagesPigeonInternal.deepEquals(lhs.channelKey, rhs.channelKey) && MessagesPigeonInternal.deepEquals(lhs.imageKey, rhs.imageKey) && MessagesPigeonInternal.deepEquals(lhs.titleKey, rhs.titleKey) && MessagesPigeonInternal.deepEquals(lhs.bodyKey, rhs.bodyKey) && MessagesPigeonInternal.deepEquals(lhs.imageHttpsOnly, rhs.imageHttpsOnly) && MessagesPigeonInternal.deepEquals(lhs.autoIncrementOnPush, rhs.autoIncrementOnPush) && MessagesPigeonInternal.deepEquals(lhs.autoClearOnForeground, rhs.autoClearOnForeground) && MessagesPigeonInternal.deepEquals(lhs.hookHandle, rhs.hookHandle)
+    return MessagesPigeonInternal.deepEquals(lhs.defaultChannelId, rhs.defaultChannelId) && MessagesPigeonInternal.deepEquals(lhs.channelKey, rhs.channelKey) && MessagesPigeonInternal.deepEquals(lhs.imageKey, rhs.imageKey) && MessagesPigeonInternal.deepEquals(lhs.titleKey, rhs.titleKey) && MessagesPigeonInternal.deepEquals(lhs.bodyKey, rhs.bodyKey) && MessagesPigeonInternal.deepEquals(lhs.imageHttpsOnly, rhs.imageHttpsOnly) && MessagesPigeonInternal.deepEquals(lhs.autoIncrementOnPush, rhs.autoIncrementOnPush) && MessagesPigeonInternal.deepEquals(lhs.autoClearOnForeground, rhs.autoClearOnForeground) && MessagesPigeonInternal.deepEquals(lhs.imageFirst, rhs.imageFirst) && MessagesPigeonInternal.deepEquals(lhs.hookHandle, rhs.hookHandle)
   }
 
   func hash(into hasher: inout Hasher) {
@@ -459,11 +465,12 @@ struct BackgroundConfigMsg: Hashable, CustomStringConvertible {
     MessagesPigeonInternal.deepHash(value: imageHttpsOnly, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: autoIncrementOnPush, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: autoClearOnForeground, hasher: &hasher)
+    MessagesPigeonInternal.deepHash(value: imageFirst, hasher: &hasher)
     MessagesPigeonInternal.deepHash(value: hookHandle, hasher: &hasher)
   }
 
   public var description: String {
-    return "BackgroundConfigMsg(defaultChannelId: \(String(describing: defaultChannelId)), channelKey: \(String(describing: channelKey)), imageKey: \(String(describing: imageKey)), titleKey: \(String(describing: titleKey)), bodyKey: \(String(describing: bodyKey)), imageHttpsOnly: \(String(describing: imageHttpsOnly)), autoIncrementOnPush: \(String(describing: autoIncrementOnPush)), autoClearOnForeground: \(String(describing: autoClearOnForeground)), hookHandle: \(String(describing: hookHandle)))"
+    return "BackgroundConfigMsg(defaultChannelId: \(String(describing: defaultChannelId)), channelKey: \(String(describing: channelKey)), imageKey: \(String(describing: imageKey)), titleKey: \(String(describing: titleKey)), bodyKey: \(String(describing: bodyKey)), imageHttpsOnly: \(String(describing: imageHttpsOnly)), autoIncrementOnPush: \(String(describing: autoIncrementOnPush)), autoClearOnForeground: \(String(describing: autoClearOnForeground)), imageFirst: \(String(describing: imageFirst)), hookHandle: \(String(describing: hookHandle)))"
   }
 }
 
@@ -542,6 +549,12 @@ protocol PushHostApi {
   func saveBackgroundConfig(config: BackgroundConfigMsg) throws
   func loadBackgroundConfig() throws -> BackgroundConfigMsg?
   func consumeLaunchPayload() throws -> String?
+  /// Records [id] as handled. Returns false when it was already recorded
+  /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+  /// Shared by every engine and survives process restarts.
+  func claimMessageId(id: String) throws -> Bool
+  /// Forgets [id] again, so a redelivery can be handled after a failed show.
+  func releaseMessageId(id: String) throws
   /// Looks up the app string named [key] (an Android string resource, or an
   /// iOS `Localizable.strings` entry) and formats [args] into it. Returns
   /// `null` when there is no such string.
@@ -721,6 +734,40 @@ class PushHostApiSetup {
       }
     } else {
       consumeLaunchPayloadChannel.setMessageHandler(nil)
+    }
+    /// Records [id] as handled. Returns false when it was already recorded
+    /// (within the last 100 ids / 24 hours), i.e. the message is a duplicate.
+    /// Shared by every engine and survives process restarts.
+    let claimMessageIdChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.claimMessageId\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      claimMessageIdChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let idArg = args[0] as! String
+        do {
+          let result = try api.claimMessageId(id: idArg)
+          reply(wrapResult(result))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      claimMessageIdChannel.setMessageHandler(nil)
+    }
+    /// Forgets [id] again, so a redelivery can be handled after a failed show.
+    let releaseMessageIdChannel = FlutterBasicMessageChannel(name: "dev.flutter.pigeon.fl_push_notifications.PushHostApi.releaseMessageId\(channelSuffix)", binaryMessenger: binaryMessenger, codec: codec)
+    if let api = api {
+      releaseMessageIdChannel.setMessageHandler { message, reply in
+        let args = message as! [Any?]
+        let idArg = args[0] as! String
+        do {
+          try api.releaseMessageId(id: idArg)
+          reply(wrapResult(nil))
+        } catch {
+          reply(wrapError(error))
+        }
+      }
+    } else {
+      releaseMessageIdChannel.setMessageHandler(nil)
     }
     /// Looks up the app string named [key] (an Android string resource, or an
     /// iOS `Localizable.strings` entry) and formats [args] into it. Returns

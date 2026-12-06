@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Seam over [ImageDownloader] so the service extension can be tested.
@@ -7,33 +6,38 @@ public protocol ImageDownloading: AnyObject {
   func download(url: String, timeout: TimeInterval, maxBytes: Int64, httpsOnly: Bool) async -> URL?
 }
 
-/// Downloads notification images into a temp-dir cache keyed by a hash of the
-/// URL. Every failure yields `nil` so callers fall back to text-only:
-/// malformed url, disallowed scheme (also on redirects), non-2xx status,
-/// timeout, body over `maxBytes` (declared or streamed), empty body, or bytes
-/// that are not JPEG, PNG or GIF (sniffed from the content; the MIME type and
-/// URL path are not trusted). The cache is bounded: after each write it keeps
-/// at most [maxCachedFiles] files and drops files older than [maxCacheAge].
+/// Downloads notification images into a temp directory. Every failure yields
+/// `nil` so callers fall back to text-only: malformed url, disallowed scheme
+/// (also on redirects), non-2xx status, timeout, body over `maxBytes`
+/// (declared or streamed), empty body, or bytes that are not JPEG, PNG or GIF
+/// (sniffed from the content; the MIME type and URL path are not trusted).
+///
+/// There is no cache: an image is used for one notification, so each download
+/// gets its own file and the caller deletes it once it is attached (the
+/// attachment is a copy). Files that outlive a crash are swept `staleAfter`
+/// seconds after their last write, at the start of the next download.
 public final class ImageDownloader: ImageDownloading {
-  /// Shared instance caching in `<tmp>/push_notifications_images`.
+  /// Shared instance writing to `<tmp>/push_notifications_images`.
   public static let shared = ImageDownloader(
-    cacheDirectory: FileManager.default.temporaryDirectory
+    directory: FileManager.default.temporaryDirectory
       .appendingPathComponent("push_notifications_images", isDirectory: true))
 
+  /// How long a leftover file lives before the next download deletes it.
+  public static let staleAfter: TimeInterval = 3600
+
   private static let prefix = "push_notifications_img_"
-  private let cacheDirectory: URL
+  private let directory: URL
   private let configuration: URLSessionConfiguration
 
-  public init(cacheDirectory: URL, configuration: URLSessionConfiguration = .ephemeral) {
-    self.cacheDirectory = cacheDirectory
+  public init(directory: URL, configuration: URLSessionConfiguration = .ephemeral) {
+    self.directory = directory
     self.configuration = configuration
   }
 
   public func download(url: String, timeout: TimeInterval, maxBytes: Int64, httpsOnly: Bool) async -> URL? {
     guard let parsed = Self.parse(url) else { return fail("malformed url") }
     guard Self.isAllowed(parsed, httpsOnly: httpsOnly) else { return fail("url not allowed") }
-    let key = Self.prefix + Self.sha256(url)
-    if let cached = cachedFile(key, maxBytes: maxBytes) { return cached }
+    Self.sweepStale(directory: directory, now: Date())
 
     let config = configuration.copy() as! URLSessionConfiguration
     let t = max(timeout, 0.001)
@@ -51,56 +55,18 @@ public final class ImageDownloader: ImageDownloading {
       return nil
     }
     // Only the signature decides: a wrong MIME plus an image-looking URL
-    // path must not get an HTML page cached under a `.jpg` name.
+    // path must not get an HTML page saved under a `.jpg` name.
     guard let ext = Self.imageType(of: data) else {
       return fail("not a JPEG, PNG or GIF")
     }
     do {
-      try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-      let target = cacheDirectory.appendingPathComponent("\(key).\(ext)")
-      let part = cacheDirectory.appendingPathComponent("\(key).\(UUID().uuidString).part")
-      try data.write(to: part)
-      do {
-        if FileManager.default.fileExists(atPath: target.path) {
-          _ = try FileManager.default.replaceItemAt(target, withItemAt: part)
-        } else {
-          try FileManager.default.moveItem(at: part, to: target)
-        }
-      } catch {
-        try? FileManager.default.removeItem(at: part)
-        throw error
-      }
-      Self.pruneCache(directory: cacheDirectory, keeping: target, now: Date())
-      return target
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let file = directory.appendingPathComponent("\(Self.prefix)\(UUID().uuidString).\(ext)")
+      try data.write(to: file)
+      return file
     } catch {
       return fail("write failed: \(error)")
     }
-  }
-
-  /// A cached file for `key`, re-validated on every hit: it must fit the
-  /// current `maxBytes` and still carry the signature its extension claims
-  /// (files cached by older versions may not). A stale file is deleted and
-  /// treated as a miss; a valid hit gets a fresh modification date.
-  private func cachedFile(_ key: String, maxBytes: Int64) -> URL? {
-    let fm = FileManager.default
-    let names = (try? fm.contentsOfDirectory(atPath: cacheDirectory.path)) ?? []
-    for name in names where name.hasPrefix(key + ".") && !name.hasSuffix(".part") {
-      let u = cacheDirectory.appendingPathComponent(name)
-      let size = (try? fm.attributesOfItem(atPath: u.path)[.size] as? NSNumber)?.int64Value ?? 0
-      if size > 0, size <= maxBytes, let head = Self.head(of: u), Self.imageType(of: head) == u.pathExtension {
-        // Touch on use: pruning drops the least recently used files first.
-        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: u.path)
-        return u
-      }
-      try? fm.removeItem(at: u)
-    }
-    return nil
-  }
-
-  private static func head(of file: URL) -> Data? {
-    guard let h = try? FileHandle(forReadingFrom: file) else { return nil }
-    defer { try? h.close() }
-    return try? h.read(upToCount: 4)
   }
 
   private func fail(_ reason: String) -> URL? {
@@ -134,42 +100,21 @@ public final class ImageDownloader: ImageDownloading {
     return nil
   }
 
-  /// Cache bounds applied after every write.
-  public static let maxCachedFiles = 50
-  public static let maxCacheAge: TimeInterval = 7 * 24 * 3600
-
-  /// Deletes cached images older than `maxAge`, then the oldest beyond
-  /// `maxFiles`. `keeping` (the file just written) is never deleted and
-  /// counts toward `maxFiles`. In-flight `.part` files are only removed by
-  /// age. Never throws; every failure is ignored.
-  static func pruneCache(
-    directory: URL, keeping: URL?, now: Date,
-    maxFiles: Int = maxCachedFiles, maxAge: TimeInterval = maxCacheAge,
+  /// Deletes this downloader's files last written more than `staleAfter`
+  /// seconds before `now` (left behind by a crash). Never throws.
+  static func sweepStale(
+    directory: URL, now: Date, staleAfter: TimeInterval = ImageDownloader.staleAfter,
     fileManager fm: FileManager = .default
   ) {
     guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-    let keptName = keeping?.lastPathComponent
-    var live: [(url: URL, date: Date)] = []
-    for name in names where name.hasPrefix(prefix) && name != keptName {
+    for name in names where name.hasPrefix(prefix) {
       let u = directory.appendingPathComponent(name)
       guard let attrs = try? fm.attributesOfItem(atPath: u.path),
         (attrs[.type] as? FileAttributeType) == .typeRegular
       else { continue }
       let date = (attrs[.modificationDate] as? Date) ?? .distantPast
-      if now.timeIntervalSince(date) > maxAge {
-        try? fm.removeItem(at: u)
-      } else if !name.hasSuffix(".part") {
-        live.append((u, date))
-      }
+      if now.timeIntervalSince(date) > staleAfter { try? fm.removeItem(at: u) }
     }
-    let budget = max(0, maxFiles - (keptName == nil ? 0 : 1))
-    guard live.count > budget else { return }
-    live.sort { $0.date > $1.date }
-    for victim in live[budget...] { try? fm.removeItem(at: victim.url) }
-  }
-
-  static func sha256(_ s: String) -> String {
-    SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 }
 
